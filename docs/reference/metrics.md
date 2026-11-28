@@ -29,8 +29,9 @@ An input that does not decode (`InvalidInput`, from `run`) is not an execution: 
 | `http.server.request.duration` | every request on the router `serveApi` is served on (the commands, the reads, the live feed, and any other route on it), in seconds, by `http.request.method`, `http.route` (the template, `/api/wallets/:walletId`; absent when no route matched) and `http.response.status_code` ([ADR-0056](../adr/0056-a-command-reports-its-outcome.md)) |
 
 It is OpenTelemetry's semantic-convention name, not a `crablet.` one: the HTTP layer is Effect's and the convention's, and backends chart it as it is.
-Its unit is set by the `unit: "seconds"` attribute, which Effect's OTLP exporter reads, so Prometheus names it `http_server_request_duration_seconds_*`
-(derived from the exporter's code, not measured against a backend like the `crablet.` names). A process that serves only health routes, without
+Its unit is set by the `unit: "seconds"` attribute, which Effect's OTLP exporter reads, so Prometheus names it `http_server_request_duration_seconds_*`,
+with the labels `http_request_method`, `http_route`, `http_response_status_code` and `unit` (measured against the `grafana/otel-lgtm` image, like the
+`crablet.` names). A process that serves only health routes, without
 `serveApi`, records none.
 
 ## Event store
