@@ -110,6 +110,9 @@ Decision V5 (a): the product is the application's configuration, and the event s
   by default). Its connections, the pool and the session ones, are named `<product>/<instance>` in `pg_stat_activity` (unless `pg.applicationName` is
   given), its modules use `instance` as their instance id (default `<hostname>-<pid>`, as before), and `Crablet.processors` gives the product to their
   leaders. `Crablet.config(prefix, { product })` reads `PRODUCT` over the name the call gives. A name that is blank or holds a `/` is refused.
+- **`LeaderOptions` is public, the leader is plumbing** (2026-11-28, #96): an application names the lock sessions' timings as
+  `Crablet.LeaderOptions`, re-exported by `@crablet/app`, and `./Leader` is in the event store's `crablet.internal`; the type is the only part of
+  it on the public surface.
 - **`LeaderOptions.application`** (`@crablet/eventstore/Leader`): given, a module that does not get its lock looks who holds it. A session of another
   application is logged as an error naming it, once per holder (not on every retry); a standby of the same product says nothing; a holder that names
   no application is a warning. The look is best effort and never fails the attempt. The event store knows no product: it compares the holder's

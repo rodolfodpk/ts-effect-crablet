@@ -245,11 +245,10 @@ export const existsEvents = (sql: SqlClient.SqlClient, query: Query): Effect.Eff
   });
 
 // A row of `readEvents`: the statement's snapshot, and an event, or no event (all its columns null) when nothing matched.
-interface ReadRow extends Omit<StoredEventRow, "event_id"> {
-  readonly snapshot: string;
-  readonly event_id: string | null;
-}
-const isEventRow = (row: ReadRow): row is ReadRow & StoredEventRow => row.event_id !== null;
+// A row of the read: an event with the snapshot beside it, or, when nothing matched, the one row that carries only the snapshot (every event
+// column null, from the LEFT JOIN).
+type ReadRow = (StoredEventRow & { readonly snapshot: string }) | ({ readonly snapshot: string } & { readonly [K in keyof StoredEventRow]: null });
+const isEventRow = (row: ReadRow): row is StoredEventRow & { readonly snapshot: string } => row.event_id !== null;
 
 // Reads the events matching a query after a position, and the snapshot the read was taken in, in ONE statement (ADR-0048, status update): in read
 // committed, every function of a statement sees the statement's own snapshot, so `pg_current_snapshot()` here is exactly what the read could see, and

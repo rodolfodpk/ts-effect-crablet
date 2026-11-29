@@ -1,7 +1,7 @@
 // What one execution ended as, and how it is reported (ADR-0056): the outcome, the span's status and attributes, the two metrics, and the caller's
 // result unchanged.
 import { describe, expect, test } from "bun:test";
-import { Data, Effect, Exit, Metric, Schema, type Tracer } from "effect";
+import { Data, Effect, Exit, Fiber, Metric, Schema, type Tracer } from "effect";
 import { Conflict } from "@crablet/eventstore/AppendErrors";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
 import * as LogPoint from "@crablet/eventstore/LogPoint";
@@ -11,6 +11,7 @@ import { outcomeOf, reportExecution, type Outcome } from "../src/CommandOutcome.
 
 class InsufficientFunds extends DomainError("InsufficientFunds", { fields: { walletId: Schema.String }, kind: "invalid" }) {}
 class SqlError extends Data.TaggedError("SqlError")<{}> {}
+class FakeConflict extends Data.TaggedError("Conflict")<{}> {}
 const marker = LogPoint.of("1", 1n);
 // The error the caller got, or null.
 const failureOf = (exit: Exit.Exit<unknown, unknown>): unknown => (Exit.isFailure(exit) ? exit.cause.reasons.find((r) => r._tag === "Fail")?.error ?? null : null);
@@ -28,7 +29,9 @@ describe("outcomeOf", () => {
     ["a conflict after the retries", Exit.fail(conflict), { outcome: "conflict" }],
     ["a SQL fault", Exit.fail(new SqlError()), { outcome: "error", error: "SqlError" }],
     ["a defect", Exit.die(new Error("boom")), { outcome: "error", error: "defect" }],
-    ["an interruption", Exit.interrupt(1), { outcome: "error", error: "interrupted" }]
+    ["an interruption", Exit.interrupt(1), { outcome: "interrupted" }],
+    // the class is what makes a conflict, not its tag: another error tagged "Conflict" is a fault
+    ["an error that is only tagged Conflict", Exit.fail(new FakeConflict()), { outcome: "error", error: "Conflict" }]
   ];
   for (const [what, exit, expected] of cases) test(what, () => expect(outcomeOf(exit)).toEqual(expected));
 });
@@ -40,9 +43,9 @@ const run = <E>(results: ReadonlyArray<Effect.Effect<ExecutionResult, E>>, corre
   let span: Tracer.Span | undefined;
   let i = 0;
   // the attempts: each takes the next result, and a Conflict is retried as the executor's withConflictRetry does
-  const program = reportExecution({ name, retries: results.length - 1 }, (attempt) =>
+  const program = reportExecution({ name, retries: results.length - 1 }, (countAttempt) =>
     Effect.retry(
-      attempt(Effect.flatMap(Effect.currentSpan.pipe(Effect.orDie), (s) => ((span = s), results[i++]!))),
+      countAttempt(Effect.flatMap(Effect.currentSpan.pipe(Effect.orDie), (s) => ((span = s), results[i++]!))),
       { times: results.length - 1, while: (e) => e instanceof Conflict }
     )
   );
@@ -110,5 +113,23 @@ describe("reportExecution", () => {
     const id = "0193a6f0-0000-7000-8000-000000000001";
     expect(Object.fromEntries((await run([Effect.succeed(created(marker))], id)).span.attributes)["crablet.correlation_id"]).toBe(id);
     expect(Object.fromEntries((await run([Effect.succeed(created(marker))])).span.attributes)).not.toHaveProperty("crablet.correlation_id");
+  });
+
+  test("an execution interrupted from outside (a client that went away) is reported as interrupted, and its span is failed", async () => {
+    const name = `outcome-test-${++n}`;
+    let span: Tracer.Span | undefined;
+    const { snapshots } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          reportExecution({ name, retries: 0 }, (countAttempt) => countAttempt(Effect.flatMap(Effect.currentSpan.pipe(Effect.orDie), (s) => ((span = s), Effect.never))))
+        );
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(fiber);
+        return { snapshots: (yield* Metric.snapshot).filter((s) => s.attributes?.["command_type"] === name) };
+      })
+    );
+    expect(countOf(snapshots, "crablet.command.executions")).toEqual([{ command_type: name, outcome: "interrupted", count: 1 }]);
+    expect(statusOf(span!)).toBe("failed");
+    expect(Object.fromEntries(span!.attributes)).toMatchObject({ "crablet.command.outcome": "interrupted", "crablet.command.attempts": 1 });
   });
 });

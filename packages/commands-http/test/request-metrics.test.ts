@@ -22,6 +22,7 @@ const group = HttpApiBuilder.group(api, "wallets", (h) =>
 const app = Layer.mergeAll(
   HttpApiBuilder.layer(api).pipe(Layer.provide(group), Layer.provide(NodeHttpServer.layerHttpServices)),
   HttpRouter.add("GET", "/metrics-test/plain/:id", HttpServerResponse.text("ok")),
+  HttpRouter.add("GET", "/metrics-test/slow", Effect.never),
   requestMetricsLayer
 );
 
@@ -61,5 +62,21 @@ describe("requestMetricsLayer", () => {
     expect(of("/metrics-test/wallets/:walletId", "404")).toBe(true);
     expect(of("/metrics-test/wallets/:walletId", "500")).toBe(true);
     expect(of(undefined, "404")).toBe(true);
+  });
+
+  test("a request the client gives up on is counted, with the status the server answers an abort with", async () => {
+    const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
+    const abort = new AbortController();
+    const pending = handler(new Request("http://localhost/metrics-test/slow", { signal: abort.signal })).catch((e: unknown) => e);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    abort.abort();
+    const answered = await pending;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await dispose();
+    const slow = (await Effect.runPromise(Metric.snapshot))
+      .filter((s) => s.id === "http.server.request.duration" && s.attributes?.["http.route"] === "/metrics-test/slow")
+      .map((s) => s.attributes?.["http.response.status_code"]);
+    console.log("aborted request:", answered instanceof Response ? answered.status : String(answered), "series:", slow);
+    expect(slow).toEqual(["499"]);
   });
 });

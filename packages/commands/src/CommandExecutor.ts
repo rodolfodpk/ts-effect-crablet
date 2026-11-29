@@ -217,10 +217,10 @@ export const CommandExecutorLive = Layer.effect(
     // Execute, re-running after a Conflict while retries remain (each attempt is its own transaction).
     const runDecoded = <In, Err>(command: Command<In, Err>, input: In) =>
       // The `crablet.command` span and the outcome metrics (CommandOutcome.ts, ADR-0056): one execution, its retries inside it.
-      reportExecution(command, (attempt) =>
+      reportExecution(command, (countAttempt) =>
         withConflictRetry(
           command.retries,
-          attempt(execute(command, input, command.handler)),
+          countAttempt(execute(command, input, command.handler)),
           Metric.update(Metric.withAttributes(CommandMetrics.conflictRetries, { command_type: command.name }), 1)
         )
       ).pipe(Effect.annotateLogs({ command: command.name }));
