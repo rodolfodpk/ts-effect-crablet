@@ -1,7 +1,7 @@
 // What one execution ended as, and how it is reported (ADR-0056): the outcome, the span's status and attributes, the two metrics, and the caller's
 // result unchanged.
 import { describe, expect, test } from "bun:test";
-import { Data, Effect, Exit, Fiber, Metric, Schema, type Tracer } from "effect";
+import { Cause, Data, Effect, Exit, Fiber, Metric, Schema, type Tracer } from "effect";
 import { Conflict } from "@crablet/eventstore/AppendErrors";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
 import * as LogPoint from "@crablet/eventstore/LogPoint";
@@ -31,7 +31,14 @@ describe("outcomeOf", () => {
     ["a defect", Exit.die(new Error("boom")), { outcome: "error", error: "defect" }],
     ["an interruption", Exit.interrupt(1), { outcome: "interrupted" }],
     // the class is what makes a conflict, not its tag: another error tagged "Conflict" is a fault
-    ["an error that is only tagged Conflict", Exit.fail(new FakeConflict()), { outcome: "error", error: "Conflict" }]
+    ["an error that is only tagged Conflict", Exit.fail(new FakeConflict()), { outcome: "error", error: "Conflict" }],
+    // a defect that came with an interruption is a defect
+    ["a defect and an interruption", Exit.failCause(Cause.fromReasons([Cause.makeInterruptReason(), Cause.makeDieReason(new Error("boom"))])), { outcome: "error", error: "defect" }],
+    // a failure that is not a tagged error has no tag to report
+    ["a failure that is a string", Exit.fail("boom"), { outcome: "error", error: "unknown" }],
+    ["a failure that is null", Exit.fail(null), { outcome: "error", error: "unknown" }],
+    ["a failure with no _tag", Exit.fail({ message: "x" }), { outcome: "error", error: "unknown" }],
+    ["a failure whose _tag is not a string", Exit.fail({ _tag: 7 }), { outcome: "error", error: "unknown" }]
   ];
   for (const [what, exit, expected] of cases) test(what, () => expect(outcomeOf(exit)).toEqual(expected));
 });
@@ -70,7 +77,10 @@ describe("reportExecution", () => {
     expect(span.name).toBe("crablet.command");
     expect(Object.fromEntries(span.attributes)).toMatchObject({ "crablet.command.name": name, "crablet.command.outcome": "created", "crablet.command.attempts": 1 });
     expect(countOf(snapshots, "crablet.command.executions")).toEqual([{ command_type: name, outcome: "created", count: 1 }]);
-    expect(snapshots.filter((s) => s.id === "crablet.command.execution.duration").map((s) => s.attributes?.["outcome"])).toEqual(["created"]);
+    const durations = snapshots.filter((s) => s.id === "crablet.command.execution.duration");
+    expect(durations.map((s) => s.attributes?.["outcome"])).toEqual(["created"]);
+    // the time the execution took, not a clock reading: well under a second here
+    expect((durations[0]!.state as { sum: number }).sum).toBeLessThan(1000);
   });
 
   test("a domain error is a business answer: the span is ok, and the caller still fails with the same error", async () => {
@@ -112,7 +122,7 @@ describe("reportExecution", () => {
   test("the correlation id of the request is on the span, and absent without one", async () => {
     const id = "0193a6f0-0000-7000-8000-000000000001";
     expect(Object.fromEntries((await run([Effect.succeed(created(marker))], id)).span.attributes)["crablet.correlation_id"]).toBe(id);
-    expect(Object.fromEntries((await run([Effect.succeed(created(marker))])).span.attributes)).not.toHaveProperty("crablet.correlation_id");
+    expect(Object.fromEntries((await run([Effect.succeed(created(marker))])).span.attributes)).not.toHaveProperty(["crablet.correlation_id"]); // an array: a dotted string is a path, and would always pass
   });
 
   test("an execution interrupted from outside (a client that went away) is reported as interrupted, and its span is failed", async () => {

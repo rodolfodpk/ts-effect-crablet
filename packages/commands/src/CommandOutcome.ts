@@ -32,9 +32,9 @@ export const outcomeOf = <E>(exit: Exit.Exit<ExecutionResult, E>): Outcome => {
   return { outcome: "error", error: tagOf(error) };
 };
 
-// An execution whose outcome is an answer to the caller (it appended, it was a repeat, the domain said no, the key was reused) ends its span ok; a
-// conflict that outlived its retries, an interruption and a fault end it failed.
-const isAnswer = (o: Outcome): boolean => o.outcome === "created" || o.outcome === "idempotent" || o.outcome === "rejected" || o.outcome === "mismatch";
+// An execution whose outcome is an answer to the caller ends its span ok: a success (created, idempotent), and the two failures that are answers
+// (the domain said no, the key was reused). A conflict that outlived its retries, an interruption and a fault end it failed.
+const failureIsAnswer = (o: Outcome): boolean => o.outcome === "rejected" || o.outcome === "mismatch";
 
 const attributesOf = (name: string, o: Outcome): Record<string, string> => ({
   command_type: name,
@@ -72,7 +72,7 @@ export const reportExecution = <E, R>(
         });
       });
     const exit = yield* Effect.exit(Effect.onExit(run(countAttempt), report));
-    if (Exit.isSuccess(exit) || isAnswer(outcomeOf(exit))) return exit;
+    if (Exit.isSuccess(exit) || failureIsAnswer(outcomeOf(exit))) return exit;
     return yield* Effect.failCause(exit.cause);
   }).pipe(
     // One span for the whole execution, retries included: the attempts and the appends inside it are its children.

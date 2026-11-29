@@ -23,6 +23,7 @@ export const requestMetricsLayer = HttpRouter.middleware(
       const attributes = {
         "http.request.method": request.method,
         "http.response.status_code": String(status),
+        // Stryker disable next-line ArrowFunction: spreading `undefined` adds nothing, as spreading `{}` does: the mutant is equivalent.
         ...Option.match(route, { onNone: () => ({}), onSome: (r) => ({ "http.route": r.route.path }) })
       };
       yield* Metric.update(Metric.withAttributes(HttpMetrics.requestDuration, attributes), Duration.toSeconds(Duration.nanos(end - start)));

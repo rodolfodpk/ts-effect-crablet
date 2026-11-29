@@ -33,7 +33,7 @@ describe("Crablet.observability: OTLP from the OTEL_* variables", () => {
       serviceName: "wallet-api",
       attributes: { "service.instance.id": "pod-a", "service.namespace": "wallet" }
     });
-    expect(resourceOf(s, { product: undefined }).attributes).not.toHaveProperty("service.namespace");
+    expect(resourceOf(s, { product: undefined }).attributes).not.toHaveProperty(["service.namespace"]); // an array: a dotted string is a path, and would always pass
   });
 
   test("without an endpoint the exporter is exactly the empty layer; with one it is not", () => {
