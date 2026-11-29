@@ -8,7 +8,9 @@ import * as HttpMetrics from "@crablet/metrics-otel/HttpMetrics";
 // The route is the router's template, read from `HttpRouter.RouteContext` after the handler: `/api/wallets/:walletId`, never the URL (the router
 // puts `http.route` on the request's span only under a non-native tracer, so the span is no source). A request that matched no route has no
 // `http.route`, as the convention says. A handler that failed reaches here as a failure, not a response: its status is the response the server
-// will send for it (`causeResponse`: 404 for no route, 500 for a defect; the synchronous `exitResponse` says 500 for both).
+// will send for it (`causeResponse`: 404 for no route, 500 for a defect; the synchronous `exitResponse` says 500 for both). A request the client
+// gives up on is counted as well, as a 499: the server runs the middleware uninterruptibly and only the route's handler interruptibly
+// (`HttpEffect`, `HttpRouter`), so an abort ends the handler with an interrupt annotated `ClientAbort`, which reaches here as its exit.
 export const requestMetricsLayer = HttpRouter.middleware(
   (app) =>
     Effect.gen(function* () {

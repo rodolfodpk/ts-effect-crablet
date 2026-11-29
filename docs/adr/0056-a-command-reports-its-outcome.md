@@ -51,6 +51,7 @@ The command's outcome is already a type: `ExecutionResult` (created or idempoten
    | `rejected` | a declared domain error; with `error` (its tag) and `kind` (`not_found`, `invalid`, `conflict`, `forbidden`) |
    | `mismatch` | `IdempotencyMismatch`: the same key with another request |
    | `conflict` | `Conflict` after the last retry |
+   | `interrupted` | it was interrupted: a client that went away, a caller's timeout, a process shutting down. Not a fault *(added by the review of 2026-11-29)* |
    | `error` | anything else: `SqlError`, `AppendTooLarge`, an `EventDecodingError`, a defect; with `error` (the tag or `defect`) |
 
    `error` takes its values from the declared errors and the framework's few: a bounded set, fixed by the code, never a message.
@@ -58,8 +59,8 @@ The command's outcome is already a type: `ExecutionResult` (created or idempoten
    the request metric.
 2. **The span says it.** `crablet.command` gains `crablet.command.outcome`, `crablet.command.attempts`, and, when present, `crablet.command.error`,
    `crablet.command.error_kind` and `crablet.correlation_id`. A `rejected`, `idempotent` or `mismatch` execution ends its span **ok**: the
-   executor turns the declared error into a value inside the span and fails with it again outside, so `E` does not change. `conflict` and `error`
-   end it failed, as now.
+   executor turns the declared error into a value inside the span and fails with it again outside, so `E` does not change. `conflict`, `interrupted` and `error`
+   end it failed, as now. The report is made on exit (`Effect.onExit`), so an execution interrupted from outside is reported too.
 3. **One counter and one timer per execution**, beside the per-attempt ones: `crablet.command.executions` (counter) and
    `crablet.command.execution.duration` (timer), by `command_type` and `outcome`, and `error` for `rejected` and `error`. The attempt triplet
    (`handle.*`) and the three counters stay: they answer "how hard is the store working", the new pair "what did the callers get". The dashboard
@@ -70,9 +71,17 @@ The command's outcome is already a type: `ExecutionResult` (created or idempoten
    template (`/api/wallets/:walletId`), never the URL; a command's route is its own (`POST /api/commands/open_wallet`), so the
    series is per command with no extra attribute. The middleware is a global `HttpRouter.middleware`: after the handler it reads the route from
    `HttpRouter.RouteContext` and the status from the response, or, when the handler failed, from `HttpServerError.causeResponse` (the
-   response the server will send: 404 for no route, 500 for a defect). A request that matched no route has no `http.route`, as the convention
-   says. It lives in `commands-http` because `serveApi` does, and so it covers
-   the reads (`views-http`) and the admin (`processors-http`) served by the same layer; no package gains `@effect/platform-node`.
+   response the server will send: 404 for no route, 500 for a defect, 499 for a client that gave up). A request that matched no route has no
+   `http.route`, as the convention says. A request the client gives up on is counted as a 499: the server runs the middleware uninterruptibly and
+   only the route's handler interruptibly, so the abort reaches the middleware as the handler's exit, annotated `ClientAbort`. It lives in
+   `commands-http` because `serveApi` does, and so it covers the reads (`views-http`) and the admin (`processors-http`) served by the same router;
+   no package gains `@effect/platform-node`. What it counts is the routes of the router a `serveApi` is served on, once: one `serveApi` per
+   router (a second would count each request twice), and a process that serves routes without one (health only) records none.
+
+   *Maintainer's decision on the review of 2026-11-29 (SOLID):* the middleware counts every route of the router, a concern wider than the
+   commands, from the commands' HTTP package, which gains a dependency on `@crablet/metrics-otel`. It stays there (option (a); the others were a
+   package of its own or `@crablet/app`, and an opt-in in `serveApi`): every API goes through `serveApi`. Revisit when a server without
+   `serveApi` needs the metric.
 5. **Where they are defined.** The two command metrics in `@crablet/metrics-otel/CommandMetrics`, the HTTP one in a new
    `@crablet/metrics-otel/HttpMetrics`; all in `docs/reference/metrics.md` and in the dashboard (`scripts/dashboard.test.ts`).
 

@@ -2370,7 +2370,7 @@
       "id": 44,
       "type": "timeseries",
       "title": "Commands per second",
-      "description": "Executions by outcome, after their retries (ADR-0056): created, idempotent (a repeat), rejected (a domain error: a business answer), mismatch (a request id reused), conflict (retries ran out), error (a fault).",
+      "description": "Executions by outcome, after their retries (ADR-0056): created, idempotent (a repeat), rejected (a domain error: a business answer), mismatch (a request id reused), conflict (retries ran out), interrupted (the caller went away), error (a fault).",
       "datasource": {
         "type": "prometheus",
         "uid": "${ds}"

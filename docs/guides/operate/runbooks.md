@@ -94,7 +94,9 @@ cause; resume it afterwards.
 
 **Means:** executions of a command ended with a fault in the last five minutes (`crablet.command.executions{outcome="error"}`): the database
 (`SqlError`), a stored event the command's model cannot read (`EventDecodingError`), an append over the limit (`AppendTooLarge`), or a defect. A
-domain error the command declares is a business answer (`outcome="rejected"`) and does not fire this.
+domain error the command declares is a business answer (`outcome="rejected"`) and does not fire this, nor does an interrupted execution
+(`outcome="interrupted"`: a client that went away, a caller's timeout, a deploy stopping a process); a steady rate of those is worth a look at
+the timeouts and the latency, not this runbook.
 
 **Check:** the alert names the command and the error. The `crablet.command` spans with `crablet.command.outcome=error` carry the error and, when
 the request had one, `crablet.correlation_id`, which finds the request in the logs.

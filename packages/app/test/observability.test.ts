@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ConfigProvider, Effect, Exit, Layer } from "effect";
 import { hostname } from "node:os";
 import * as Crablet from "../src/index.ts";
+import { resourceOf } from "../src/Observability.ts";
 
 const settings = (env: Record<string, string>) =>
   Effect.runPromiseExit(Effect.gen(function* () { return yield* Crablet.observabilityConfig("my-service"); }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))));
@@ -27,12 +28,12 @@ describe("Crablet.observability: OTLP from the OTEL_* variables", () => {
 
   test("the resource names the service and its instance, and its product as service.namespace when there is one", () => {
     const s = { endpoint: "http://localhost:4318", serviceName: "wallet-api", instanceId: "pod-a" };
-    expect(Crablet.resourceOf(s)).toEqual({ serviceName: "wallet-api", attributes: { "service.instance.id": "pod-a" } });
-    expect(Crablet.resourceOf(s, { product: "wallet" })).toEqual({
+    expect(resourceOf(s)).toEqual({ serviceName: "wallet-api", attributes: { "service.instance.id": "pod-a" } });
+    expect(resourceOf(s, { product: "wallet" })).toEqual({
       serviceName: "wallet-api",
       attributes: { "service.instance.id": "pod-a", "service.namespace": "wallet" }
     });
-    expect(Crablet.resourceOf(s, { product: undefined }).attributes).not.toHaveProperty("service.namespace");
+    expect(resourceOf(s, { product: undefined }).attributes).not.toHaveProperty("service.namespace");
   });
 
   test("without an endpoint the exporter is exactly the empty layer; with one it is not", () => {

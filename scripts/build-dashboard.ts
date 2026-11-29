@@ -197,7 +197,7 @@ const panels = (): ReadonlyArray<Panel> => {
   ]));
   out.push(series("Command time (p95)", "95th percentile of one execution, by command type: what the caller waited, retries included (ADR-0056).", "ms",
     [{ expr: `histogram_quantile(0.95, sum by (le, command_type) (${rate("crablet_command_execution_duration_milliseconds_bucket")}))`, legend: "{{command_type}}" }]));
-  out.push(series("Commands per second", "Executions by outcome, after their retries (ADR-0056): created, idempotent (a repeat), rejected (a domain error: a business answer), mismatch (a request id reused), conflict (retries ran out), error (a fault).", "ops", [
+  out.push(series("Commands per second", "Executions by outcome, after their retries (ADR-0056): created, idempotent (a repeat), rejected (a domain error: a business answer), mismatch (a request id reused), conflict (retries ran out), interrupted (the caller went away), error (a fault).", "ops", [
     { expr: `sum by (outcome) (${rate("crablet_command_executions")})`, legend: "{{outcome}}" }
   ]));
   out.push(series("Refused commands", "Executions a declared domain error refused, by command type and error: what customers are told most.", "ops", [
