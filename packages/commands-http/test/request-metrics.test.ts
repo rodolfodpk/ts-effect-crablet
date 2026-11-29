@@ -33,7 +33,7 @@ const seriesAfter = async (paths: ReadonlyArray<string>) => {
   await dispose();
   const series = (await Effect.runPromise(Metric.snapshot))
     .filter((s) => s.id === "http.server.request.duration")
-    .map((s) => ({ attributes: s.attributes ?? {}, count: (s.state as { count: number }).count }))
+    .map((s) => ({ attributes: s.attributes ?? {}, count: (s.state as { count: number; sum: number }).count, sum: (s.state as { count: number; sum: number }).sum }))
     .filter((s) => String(s.attributes["http.route"] ?? "").startsWith("/metrics-test") || s.attributes["http.route"] === undefined);
   return { statuses, series };
 };
@@ -50,6 +50,8 @@ describe("requestMetricsLayer", () => {
       "http.response.status_code": "200"
     });
     expect(wallets?.count).toBeGreaterThanOrEqual(2);
+    // seconds the requests took, not a clock reading: well under a minute here
+    expect(wallets?.sum).toBeLessThan(60);
     expect(series.some((s) => s.attributes["http.route"] === "/metrics-test/plain/:id")).toBe(true);
     expect(series.some((s) => JSON.stringify(s.attributes).includes("w-1"))).toBe(false);
   });
