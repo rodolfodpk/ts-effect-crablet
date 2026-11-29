@@ -37,5 +37,10 @@ not on npm ([ADR-0013](docs/adr/0013-api-evolution-additive-vs-breaking.md)).
 Nothing is scheduled. What a 1.0 would have to include, from the records above:
 
 - the packages published to npm;
-- the API stability machinery ADR-0013 deferred: per-version snapshots of the public API, a breaking-change test, and versioned paths;
-- a supported way to apply the migrations with several instances (the files already follow Flyway's naming).
+- the API stability machinery ADR-0013 deferred for the TypeScript API: per-version snapshots of the public API and a test that a change to it is
+  additive (the HTTP API has one already: `scripts/openapi-breaking.ts` compares the OpenAPI documents with the base branch on every pull request, and fails a breaking change
+  unless a commit of the pull request says `BREAKING:`);
+- versioned HTTP paths, and OpenAPI snapshots frozen per version.
+
+Done since this list was written: several instances applying the migrations at once take turns (`migrateIfFresh` holds a transaction-level
+advisory lock; [ADR-0022](docs/adr/0022-runtime-roles.md), update of 2026-11-27).

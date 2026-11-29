@@ -109,3 +109,9 @@ Checked on 2026-11-28, effect 4.1.4, in a throwaway test (to become the build's 
      `HttpServerError.causeResponse` (500). `exitResponse`, its synchronous form, says 500 for a missing route where the server sends 404, so the
      effectful form is the one;
    - a declared error (an `HttpApi` error with a status) reaches it as the response (404), with the route.
+
+Measured after building (2026-11-28, the wallet against `grafana/otel-lgtm` 0.35.0, `ops/compose.yaml`'s image, under `scripts/load.ts`): Prometheus
+names the HTTP metric `http_server_request_duration_seconds_bucket|count|sum`, with `http_request_method`, `http_route` (the template:
+`/api/commands/withdraw`, `/api/wallets/:walletId`), `http_response_status_code` and `unit`; a request that matched no route is a 404 with no
+`http_route`. `crablet_command_executions` arrived by outcome, the domain errors as `rejected` with their tag (`InsufficientFunds`,
+`WalletNotFound`). Every panel this ADR added or changed returned series.
