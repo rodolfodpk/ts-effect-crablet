@@ -98,6 +98,7 @@ export const wakeupStream = (
   channel: string,
   options: WakeupOptions = {}
 ): Stream.Stream<WakeupBatch, SqlError, ProcessConnections> =>
+  // Stryker disable next-line ArrowFunction: reads the process's LISTEN connection (Postgres); `wakeupStreamFrom`, which it hands it to, is unit-tested.
   Stream.unwrap(Effect.map(ProcessConnections, (connections) => wakeupStreamFrom(connections.listens.listen(pg, channel), options)));
 
 function mergeBatch(payloads: ReadonlyArray<DecodedPayload>): WakeupBatch {

@@ -302,6 +302,9 @@ const tryLeadIn = (
     // the reset fails or hangs: bounded, and ignored. It has no leader left, so the next attempt does not take it (`once`).
     const closeSession = (session: Session): Effect.Effect<void> =>
       Effect.gen(function* () {
+        // The registry stops pointing at it: its connection goes back to the pool, so the layer's `close` must not unlock or reset it later (it
+        // may be another fiber's by then). Cleared here, not lazily at the next attempt (found by a unit test, 2026-12-01).
+        if (sessions.current === session) sessions.current = null;
         if (session.leased) yield* within(verifyTimeout, session.connection.execute("RESET idle_session_timeout", [], undefined)).pipe(Effect.ignore);
         yield* Scope.close(session.scope, Exit.void);
         // Stryker disable next-line ConditionalExpression: a monitor left running wakes once more, finds no leader and ends (its loop checks that too).

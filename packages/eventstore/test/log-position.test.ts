@@ -61,3 +61,12 @@ describe("LogPosition.latest", () => {
     expect(LogPosition.latest(a, b)).toBe(b);
   });
 });
+
+describe("LogPosition.earliest within one transaction", () => {
+  test("two events of the same transaction are ordered by position", () => {
+    const first = LogPosition.of(3n, new Date(0), "9");
+    const second = LogPosition.of(5n, new Date(0), "9");
+    expect(LogPosition.earliest(first, second)).toBe(first);
+    expect(LogPosition.earliest(second, first)).toBe(first);
+  });
+});

@@ -84,6 +84,7 @@ export interface SharedListens {
   readonly close: Effect.Effect<void>;
 }
 
+// Stryker disable all: the registry opens a PgConnection (Postgres): tier 2, covered by process-connections.test.ts and session-clients.test.ts.
 export const makeSharedListens = (): SharedListens => {
   const byClient = new Map<PgClient.PgClient, SharedListener>();
   return {
@@ -105,3 +106,4 @@ export const sharedListen = (
   channel: string
 ): Effect.Effect<Queue.Dequeue<{ readonly payload: string }, SqlError>, SqlError, Scope.Scope | ProcessConnections> =>
   Effect.flatMap(ProcessConnections, (connections) => connections.listens.listen(pg, channel));
+// Stryker restore all

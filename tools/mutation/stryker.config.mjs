@@ -19,14 +19,15 @@ export default {
     // deliberate breaks run against Postgres (the plan, step 4). Found by the first run (2026-10-27): no unit test reaches them, or almost none.
     ...[
       "commands/src/CommandAudit.ts",
-      "commands/src/Crablet.ts",
+      "commands/src/CommandAuditStore.ts",
       "commands/src/VerifyEvents.ts",
       "event-poller/src/PostgresProgressTracker.ts",
       "event-poller/src/SqlEventFetcher.ts",
       "event-poller/src/internal/sql.ts",
-      "eventstore/src/CommandAuditStore.ts",
       "eventstore/src/EventStore.ts",
       "eventstore/src/Postgres.ts",
+      // the layer that builds the process's connections (ADR-0055): nothing but construction; what it holds is tested through Leader and SharedListen
+      "eventstore/src/ProcessConnections.ts",
       "eventstore/src/Storage.ts",
       "eventstore/src/internal/sql.ts"
     ].map((f) => `!packages/${f}`)

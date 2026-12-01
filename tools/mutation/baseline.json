@@ -1,9 +1,9 @@
 {
   "tolerancePoints": 0.5,
-  "overall": 92.3,
+  "overall": 92.8,
   "packages": {
     "commands": 91,
     "event-poller": 95.7,
-    "eventstore": 92.5
+    "eventstore": 93.7
   }
 }
