@@ -1,9 +1,9 @@
 // Given/When/Then for direct use of the event store (EventStoreScenario), on the guide's own code (support/direct-use.ts).
 import { describe, expect, test } from "bun:test";
-import { DateTime, Effect } from "effect";
+import { Clock, DateTime, Effect } from "effect";
 import * as AppendEvent from "../src/AppendEvent.ts";
 import { append } from "../src/EventStore.ts";
-import { givenEvents } from "../src/testing/EventStoreScenario.ts";
+import { fixedClock, givenEvents } from "../src/testing/EventStoreScenario.ts";
 import { CopyNotAvailable, lendCopy, lendTwo } from "./support/direct-use.ts";
 
 // #region given-when-then
@@ -55,5 +55,15 @@ describe("givenEvents", () => {
 
   test("a defect is not a result: it fails the test", async () => {
     await expect(givenEvents().when(Effect.die(new Error("boom")))).rejects.toThrow(/died.*boom/su);
+  });
+});
+
+describe("fixedClock", () => {
+  test("every reading is the fixed instant, in milliseconds and in nanoseconds", async () => {
+    const clock = fixedClock(await Effect.runPromise(Effect.service(Clock.Clock)), 1_700_000_000_123);
+    expect(clock.currentTimeMillisUnsafe()).toBe(1_700_000_000_123);
+    expect(clock.currentTimeNanosUnsafe()).toBe(1_700_000_000_123_000_000n);
+    expect(await Effect.runPromise(clock.currentTimeMillis)).toBe(1_700_000_000_123);
+    expect(await Effect.runPromise(clock.currentTimeNanos)).toBe(1_700_000_000_123_000_000n);
   });
 });

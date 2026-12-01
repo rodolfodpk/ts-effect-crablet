@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { Effect, Exit } from "effect";
 import * as Schema from "effect/Schema";
 import * as Tag from "../src/Tag.ts";
 import * as Query from "../src/Query.ts";
@@ -91,5 +92,37 @@ describe("defineEvent: list-valued tags", () => {
     expect(Ordered.where({ product_id: "p1" })).toEqual(Query.of([Query.queryItemOf(["Ordered"], [Tag.of("product_id", "p1")])]));
     // @ts-expect-error - "nope" is not a tag key of Ordered
     Ordered.where({ nope: "x" });
+  });
+});
+
+describe("defineEvent: an error that is not a schema failure is passed on as it is", () => {
+  // A guard that throws is a bug in the schema, not a payload that does not fit: the sync decoder reports it as a plain Error.
+  const Broken = Schema.declare((u: unknown): u is string => {
+    if (u === "boom") throw new Error("a bug in a guard");
+    return typeof u === "string";
+  });
+  const Probe = defineEvent("Probe", { schema: Schema.Struct({ s: Broken }), tags: () => ({}) });
+  const isSchemaFailure = (e: unknown) => e instanceof Error && /Probe/.test(e.message);
+
+  test("decode rethrows it, not as an EventDecodingFailure", () => {
+    let thrown: unknown;
+    try {
+      Probe.decode({ s: "boom" });
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown?.constructor.name).toBe("Error");
+    expect(isSchemaFailure(thrown)).toBe(false);
+  });
+
+  test("building the event rethrows it, not as \"cannot be built\"", () => {
+    expect(() => Probe({ s: "boom" })).toThrow();
+    expect(() => Probe({ s: "boom" })).not.toThrow(/cannot be built/);
+  });
+
+  test("decodeStored makes it a defect, not a typed EventDecodingError", async () => {
+    const exit = await Effect.runPromiseExit(Probe.decodeStored({ data: { s: "boom" }, position: 1n, transactionId: "9" }));
+    expect(Exit.isFailure(exit) && exit.cause.reasons.some((r) => r._tag === "Die")).toBe(true);
   });
 });

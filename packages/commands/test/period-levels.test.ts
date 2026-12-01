@@ -95,3 +95,11 @@ describe("weeks (the week belongs to the year that holds most of its days)", () 
     expect([...keys].sort()).toEqual(keys);
   });
 });
+
+describe("Period.year", () => {
+  test("reads its year from a payload, and nothing from one without it", () => {
+    expect(Period.year.fieldsOf({ year: 2026, month: 3 })).toEqual({ year: 2026 });
+    expect(Period.year.fieldsOf({ month: 3 })).toBeNull();
+  });
+});
+

@@ -69,9 +69,11 @@ export const defineEvent = <
   const encodeRaw = Schema.encodeUnknownSync(def.schema as never) as unknown as (value: unknown, options?: { readonly errors?: "first" | "all" }) => unknown;
   const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
   const issuesOf = (error: unknown): ReadonlyArray<DecodingIssue> | undefined => {
+    // Stryker disable next-line ConditionalExpression,OptionalChaining: what the sync decoder throws is an Error: a SchemaError, or another without an `issue`, read the same way.
     const issue = (error as { _tag?: string; issue?: SchemaIssue.Issue } | null)?._tag === "SchemaError" ? (error as { issue: SchemaIssue.Issue }).issue : undefined;
     if (issue === undefined) return undefined;
     return formatIssues(issue).issues.map((i) => ({
+      // Stryker disable next-line ArrayDeclaration,ConditionalExpression,EqualityOperator: Effect's formatter always gives a path of keys, never segment objects; the fallbacks follow the Standard Schema type (as in @crablet/commands/Errors).
       path: (i.path ?? []).map((segment) => (typeof segment === "object" && segment !== null && "key" in segment ? (segment as { key: PropertyKey }).key : segment)).map((k) => (typeof k === "number" ? k : String(k))),
       message: i.message
     }));

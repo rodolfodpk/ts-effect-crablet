@@ -30,6 +30,7 @@ export const latest = (a: LogPosition, b: LogPosition): LogPosition => (earliest
 
 export const earliest = (a: LogPosition, b: LogPosition): LogPosition => {
   const ax = a.transactionId, bx = b.transactionId;
+  // Stryker disable next-line ConditionalExpression,LogicalOperator: a transaction id "0" comes only with position 0 (`of`), which sorts first in either order.
   const useXid = ax !== "0" && bx !== "0" && BigInt(ax) !== BigInt(bx);
   // Stryker disable next-line EqualityOperator: `useXid` holds only when the two ids differ, so `<` and `<=` give the same answer here.
   if (useXid) return BigInt(ax) < BigInt(bx) ? a : b;
