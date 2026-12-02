@@ -1,13 +1,15 @@
-// Story tests drive `update` (Messages in; Model and Commands out); scene tests drive the real `view`. Both run under bun:test; no browser, no server.
+// Story tests drive `update` (Messages and query results in; Model and Commands out); scene tests drive the real view. Both run under bun:test; no browser, no server.
 import { describe, expect, test } from "bun:test";
-import * as AsyncData from "foldkit/asyncData";
-import { Scene, Story } from "foldkit/test";
-import { FetchState, Message, Send, ServerState, ago, clock, describeProblem, diskLevel, disagreements, formatBytes, formatDuration, healthOf, init, leaderChanges, logKind, parseLoad, parseRun, update, view, type Model } from "../src/main.ts";
+import { Effect } from "effect";
+import type { Scope } from "effect";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator, Story } from "effect/ui/testing";
+import { ChaosLab, Message, ReadState, Send, ago, clock, describeProblem, diskLevel, disagreements, formatBytes, formatDuration, healthOf, initialModel, leaderChanges, logKind, parseLoad, parseRun } from "../src/main.ts";
 import type { State } from "../src/contract.ts";
 
-expect.extend(Scene.sceneMatchers as never);
+// A story or a scene is an Effect in a Scope; it fails (and so does the test) when a step does, or when a Command is left unresolved at the end.
+const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
 
-const start: Model = init().model;
 const state = (over: Partial<State> = {}): State => ({
   now: "2026-10-09T12:00:10.000Z",
   context: "kind-crablet-lab",
@@ -27,12 +29,10 @@ const state = (over: Partial<State> = {}): State => ({
   events: 1500,
   ...over
 });
-// What the server answers to a Send, and to the read of the state that follows it.
-const answered = (text = "ok") => [
-  Story.Command.resolve(Send, Message.SucceededSend({ ok: true, text })),
-  Story.Command.resolve(FetchState, Message.SucceededState({ state: state() }))
-];
-const shown = (s: State, over: Partial<Model> = {}): Model => ({ ...start, state: ServerState.Success({ data: s }), load: { interval: "5", min: "10", max: "1000", wallets: "200", filled: true }, ...over });
+
+// The page with the state read once.
+const story = (s: State = state()) => Story.make(ChaosLab, {}).pipe(Effect.map((steps) => steps.loaded("state", s)));
+const scene = (s: State = state()) => HtmlScene.make(ChaosLab, {}).pipe(Effect.map((steps) => steps.loaded("state", s)));
 
 describe("the forms", () => {
   test("the load form becomes a request, or says what is wrong", () => {
@@ -117,110 +117,181 @@ describe("is it healthy", () => {
 });
 
 describe("the page over time", () => {
-  test("it starts loading and asks the server for the state", () => {
-    expect(AsyncData.isLoading(start.state)).toBe(true);
-    expect((init().commands ?? []).length).toBe(1);
-  });
-
-  test("the state fills the load form once, and a later refresh does not overwrite what is typed; a change of leader is noted", () => {
-    Story.story(
-      update,
-      Story.given<Model>(start),
-      Story.message(Message.SucceededState({ state: state() })),
-      Story.model((m: Model) => {
-        expect(m.load).toEqual({ interval: "5", min: "10", max: "1000", wallets: "200", filled: true });
-        expect(m.changes).toEqual([]);
-      }),
-      Story.message(Message.ChangedLoad({ field: "max", value: "300" })),
-      Story.message(Message.SucceededState({ state: state({ leaders: { views: "wallet-workers-b", automations: "wallet-workers-a", outbox: null } }) })),
-      Story.model((m: Model) => {
-        expect(m.load.max).toBe("300");
-        expect(m.changes.map((c) => c.text)).toEqual(["views: wallet-workers-a → wallet-workers-b"]);
+  test("it starts loading and reads the state", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(ChaosLab, {});
+        expect(s.model).toEqual(initialModel);
+        expect(s.queryInfo).toEqual([{ name: "state", query: ReadState.key, args: {} }]);
+        s.keepPending("state");
+        const shown = yield* HtmlScene.make(ChaosLab, {});
+        shown.expect(Locator.text("Loading...")).toExist();
+        shown.loaded("state", state());
       })
-    );
-  });
+    ));
 
-  test("starting the run sends the chosen faults; a bad form sends nothing and says why", () => {
-    Story.story(update, Story.given<Model>(shown(state())), Story.message(Message.ClickedStartRun()), Story.Command.expectExact(Send({ path: "/api/run", body: JSON.stringify({ scenarios: ["kill-views-leader"], minutes: 5, intervalSeconds: 30, holdSeconds: 20, verifyAfter: true }), label: "Start the run" })), ...answered());
-    Story.story(
-      update,
-      Story.given<Model>(shown(state(), { run: { selected: [], minutes: "5", interval: "30", hold: "20", verifyAfter: true } })),
-      Story.message(Message.ClickedStartRun()),
-      Story.Command.expectNone(),
-      Story.model((m: Model) => expect(m.notice).toEqual({ ok: false, text: "Choose at least one fault." }))
-    );
-  });
+  test("the state fills the load form once, and a later read does not overwrite what is typed; a change of leader is noted", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* story();
+        expect(s.model.load).toEqual({ interval: "5", min: "10", max: "1000", wallets: "200", filled: true });
+        expect(s.model.changes).toEqual([]);
+        s.send(Message.ChangedLoad({ field: "max", value: "300" })).loaded("state", state({ leaders: { views: "wallet-workers-b", automations: "wallet-workers-a", outbox: null } }));
+        expect(s.model.load.max).toBe("300");
+        expect(s.model.changes.map((c) => c.text)).toEqual(["views: wallet-workers-a → wallet-workers-b"]);
+      })
+    ));
 
-  test("pausing and resuming the run send their requests", () => {
-    Story.story(update, Story.given<Model>(shown(state())), Story.message(Message.ClickedPauseRun()), Story.Command.expectExact(Send({ path: "/api/run/pause", body: JSON.stringify({ paused: true }), label: "Pause the run" })), ...answered());
-    Story.story(update, Story.given<Model>(shown(state())), Story.message(Message.ClickedResumeRun()), Story.Command.expectExact(Send({ path: "/api/run/pause", body: JSON.stringify({ paused: false }), label: "Resume the run" })), ...answered());
-  });
+  test("starting the run sends the chosen faults, and the state is read again after it; a bad form sends nothing and says why", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* story();
+        s.send(Message.ClickedStartRun()).expectExact(Send);
+        const issued = s.pending[0]?.command;
+        expect(issued?.args).toEqual({ path: "/api/run", body: JSON.stringify({ scenarios: ["kill-views-leader"], minutes: 5, intervalSeconds: 30, holdSeconds: 20, verifyAfter: true }), label: "Start the run" });
+        expect(issued?.invalidates).toEqual([ReadState]);
+        s.resolve(Send, Message.SucceededSend({ ok: true, text: "run started" }));
+        expect(s.model.notice).toEqual({ ok: true, text: "run started" });
 
-  test("a scenario is chosen and unchosen by its checkbox", () => {
-    Story.story(
-      update,
-      Story.given<Model>(shown(state())),
-      Story.message(Message.ToggledScenario({ id: "kill-api" })),
-      Story.model((m: Model) => expect(m.run.selected).toEqual(["kill-views-leader", "kill-api"])),
-      Story.message(Message.ToggledScenario({ id: "kill-views-leader" })),
-      Story.model((m: Model) => expect(m.run.selected).toEqual(["kill-api"]))
-    );
-  });
+        s.send(Message.ToggledScenario({ id: "kill-views-leader" })).send(Message.ClickedStartRun()).expectNone();
+        expect(s.model.notice).toEqual({ ok: false, text: "Choose at least one fault." });
+      })
+    ));
 
-  test("clearing the database asks first, and sends only after the yes", () => {
-    Story.story(
-      update,
-      Story.given<Model>(shown(state())),
-      Story.message(Message.ClickedClear()),
-      Story.Command.expectNone(),
-      Story.model((m: Model) => expect(m.confirmingClear).toBe(true)),
-      Story.message(Message.CancelledClear()),
-      Story.model((m: Model) => expect(m.confirmingClear).toBe(false)),
-      Story.message(Message.ClickedClear()),
-      Story.message(Message.ConfirmedClear()),
-      Story.Command.expectExact(Send({ path: "/api/reset", body: JSON.stringify({ confirm: true }), label: "Clear the database" })),
-      ...answered()
-    );
-  });
+  test("pausing and resuming the run send their requests", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* story();
+        s.send(Message.ClickedPauseRun()).expectExact(Send);
+        expect(s.pending[0]?.command.args).toEqual({ path: "/api/run/pause", body: JSON.stringify({ paused: true }), label: "Pause the run" });
+        s.resolve(Send, Message.SucceededSend({ ok: true, text: "ok" })).send(Message.ClickedResumeRun()).expectExact(Send);
+        expect(s.pending[0]?.command.args).toEqual({ path: "/api/run/pause", body: JSON.stringify({ paused: false }), label: "Resume the run" });
+        s.resolve(Send, Message.SucceededSend({ ok: true, text: "ok" }));
+      })
+    ));
 
-  test("the answer of an action is shown as a notice, and the state is read again", () => {
-    Story.story(
-      update,
-      Story.given<Model>(shown(state())),
-      Story.message(Message.SucceededSend({ ok: false, text: "a run is already going" })),
-      Story.Command.expectExact(FetchState({})),
-      Story.Command.resolve(FetchState, Message.SucceededState({ state: state() })),
-      Story.model((m: Model) => expect(m.notice).toEqual({ ok: false, text: "a run is already going" }))
-    );
-  });
+  test("applying the load settings keeps the load as the server says it is", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* story(state({ load: { ...state().load, running: false } }));
+        s.send(Message.ClickedApplyLoad()).expectExact(Send);
+        expect(JSON.parse(String((s.pending[0]?.command.args as { body: string }).body)).on).toBe(false);
+        s.resolve(Send, Message.SucceededSend({ ok: true, text: "ok" }));
+      })
+    ));
+
+  test("a scenario is chosen and unchosen by its checkbox", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* story();
+        s.send(Message.ToggledScenario({ id: "kill-api" }));
+        expect(s.model.run.selected).toEqual(["kill-views-leader", "kill-api"]);
+        s.send(Message.ToggledScenario({ id: "kill-views-leader" }));
+        expect(s.model.run.selected).toEqual(["kill-api"]);
+      })
+    ));
+
+  test("clearing the database asks first, and sends only after the yes", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* story();
+        s.send(Message.ClickedClear()).expectNone();
+        expect(s.model.confirmingClear).toBe(true);
+        s.send(Message.CancelledClear());
+        expect(s.model.confirmingClear).toBe(false);
+        s.send(Message.ClickedClear()).send(Message.ConfirmedClear()).expectExact(Send);
+        expect(s.pending[0]?.command.args).toEqual({ path: "/api/reset", body: JSON.stringify({ confirm: true }), label: "Clear the database" });
+        s.resolve(Send, Message.SucceededSend({ ok: true, text: "cleared" }));
+        expect(s.model.confirmingClear).toBe(false);
+      })
+    ));
+
+  test("a refused action and an unreachable server are shown as a notice", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* story();
+        s.send(Message.ClickedVerify()).resolve(Send, Message.SucceededSend({ ok: false, text: "a run is already going" }));
+        expect(s.model.notice).toEqual({ ok: false, text: "a run is already going" });
+        s.send(Message.ClickedKill({ pod: "wallet-api-a" })).resolve(Send, Message.FailedSend({ label: "Kill wallet-api-a", problem: { _tag: "Unreachable" } }));
+        expect(s.model.notice?.text).toMatch(/^Kill wallet-api-a: The lab server is not reachable/);
+      })
+    ));
 });
 
 describe("the page on screen", () => {
-  test("a server that is not there is explained, with the command to start it", () => {
-    Scene.scene({ update, view }, Scene.given<Model>({ ...start, state: ServerState.Failure({ error: { _tag: "Unreachable" } }) }), (Scene.expect(Scene.role("alert")) as any).toExist());
-  });
+  test("a server that is not there is explained, with the command to start it", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(ChaosLab, {});
+        s.loadFailed("state", { _tag: "Unreachable" }).expect(HtmlLocator.role("alert")).toHaveText(/node tools\/chaos-ui\/server\/server\.ts/);
+      })
+    ));
 
-  test("the leaders, the load, the faults, the pods and the checks are all there", () => {
-    Scene.scene(
-      { update, view },
-      Scene.given<Model>(shown(state())),
-      (Scene.expect(Scene.label("Leaders")) as any).toExist(),
-      (Scene.expect(Scene.role("button", { name: "Kill wallet-workers-a" })) as any).toExist(),
-      (Scene.expect(Scene.role("button", { name: "Kill wallet-api-a" })) as any).toExist(),
-      (Scene.expect(Scene.role("button", { name: "Kill postgres-a" })) as any).not.toExist()
-    );
-  });
+  test("the leaders, the load, the faults, the pods and the checks are all there", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* scene();
+        s.expect(HtmlLocator.role("group", { name: "Leaders" }))
+          .toExist()
+          .expect(HtmlLocator.role("status"))
+          .toHaveText(/Needs attention: nobody leads outbox/)
+          .expect(HtmlLocator.role("button", { name: "Kill wallet-workers-a" }))
+          .toExist()
+          .expect(HtmlLocator.role("button", { name: "Kill wallet-api-a" }))
+          .toExist()
+          .expect(HtmlLocator.role("button", { name: "Kill postgres-a" }))
+          .toBeAbsent()
+          .expect(HtmlLocator.label("Seconds between bursts"))
+          .toHaveValue("5");
+      })
+    ));
 
-  test("a run going offers Pause, a paused one offers Resume, and an idle one offers neither", () => {
-    const going = { running: true, paused: false, scenarios: ["kill-api"], minutes: 5, intervalSeconds: 30, holdSeconds: 20, startedAt: "2026-10-09T12:00:00.000Z", endsAt: "2026-10-09T12:05:00.000Z", faults: 1, log: [] };
-    const button = (name: string) => Scene.role("button", { name });
-    Scene.scene({ update, view }, Scene.given<Model>(shown(state({ run: going }))), (Scene.expect(button("Pause the run")) as any).toExist(), (Scene.expect(button("Resume the run")) as any).not.toExist());
-    Scene.scene({ update, view }, Scene.given<Model>(shown(state({ run: { ...going, paused: true } }))), (Scene.expect(button("Resume the run")) as any).toExist(), (Scene.expect(button("Pause the run")) as any).not.toExist());
-    Scene.scene({ update, view }, Scene.given<Model>(shown(state())), (Scene.expect(button("Pause the run")) as any).not.toExist(), (Scene.expect(button("Resume the run")) as any).not.toExist());
-  });
+  test("typing in the load form and clicking a pod's Kill reach update", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* scene();
+        s.type(HtmlLocator.label("Most commands"), "300").expect(HtmlLocator.label("Most commands")).toHaveValue("300");
+        s.click(HtmlLocator.role("button", { name: "Kill wallet-api-a" })).expectExact(Send);
+        expect(s.pending[0]?.command.args).toEqual({ path: "/api/kill", body: JSON.stringify({ pod: "wallet-api-a" }), label: "Kill wallet-api-a" });
+        s.resolve(Send, Message.SucceededSend({ ok: true, text: "killed wallet-api-a" })).expect(Locator.text("killed wallet-api-a")).toExist();
+      })
+    ));
 
-  test("a finished verification shows each check with its verdict", () => {
-    const result = { at: "2026-10-09T12:00:00.000Z", ok: false, waitedSeconds: 12, checks: [{ name: "The balance view equals the sum of the log", info: false, ok: false, detail: "22 wallets with another balance" }, { name: "No wallet was ever overdrawn", info: false, ok: true, detail: "0 moments" }] };
-    Scene.scene({ update, view }, Scene.given<Model>(shown(state({ verify: { running: false, step: "", result } }))), (Scene.expect(Scene.label("Checks")) as any).toExist(), (Scene.expect(Scene.text("1 of 2 checks do not hold.")) as any).toExist());
-  });
+  test("a run going offers Pause, a paused one offers Resume, and an idle one offers neither", () =>
+    run(
+      Effect.gen(function* () {
+        const going = { running: true, paused: false, scenarios: ["kill-api"], minutes: 5, intervalSeconds: 30, holdSeconds: 20, startedAt: "2026-10-09T12:00:00.000Z", endsAt: "2026-10-09T12:05:00.000Z", faults: 1, log: [] };
+        const button = (name: string) => HtmlLocator.role("button", { name });
+        (yield* scene(state({ run: going }))).expect(button("Pause the run")).toExist().expect(button("Resume the run")).toBeAbsent();
+        (yield* scene(state({ run: { ...going, paused: true } }))).expect(button("Resume the run")).toExist().expect(button("Pause the run")).toBeAbsent();
+        (yield* scene()).expect(button("Pause the run")).toBeAbsent().expect(button("Resume the run")).toBeAbsent();
+      })
+    ));
+
+  test("clearing the database shows the confirmation, and its yes sends", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* scene();
+        s.click(HtmlLocator.role("button", { name: "Clear the database" }))
+          .expect(HtmlLocator.role("alertdialog", { name: "Confirm clearing the database" }))
+          .toExist()
+          .click(HtmlLocator.role("button", { name: "Yes, clear it" }))
+          .expectExact(Send)
+          .resolve(Send, Message.SucceededSend({ ok: true, text: "cleared" }))
+          .expect(HtmlLocator.role("alertdialog"))
+          .toBeAbsent();
+      })
+    ));
+
+  test("a finished verification shows each check with its verdict", () =>
+    run(
+      Effect.gen(function* () {
+        const result = { at: "2026-10-09T12:00:00.000Z", ok: false, waitedSeconds: 12, checks: [{ name: "The balance view equals the sum of the log", info: false, ok: false, detail: "22 wallets with another balance" }, { name: "No wallet was ever overdrawn", info: false, ok: true, detail: "0 moments" }] };
+        (yield* scene(state({ verify: { running: false, step: "", result } })))
+          .expect(HtmlLocator.role("list", { name: "Checks" }))
+          .toExist()
+          .expect(Locator.text("1 of 2 checks do not hold."))
+          .toExist();
+      })
+    ));
 });

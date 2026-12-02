@@ -1,5 +1,5 @@
 // The page's calls to the lab server, and what can go wrong with each. Everything about the wire format is in ./contract.ts, which the server encodes with.
-// It imports no foldkit, so the tests can use it.
+// It knows nothing of the page (`effect/ui`): main.ts wraps these calls in its query and its Command.
 import { Effect, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { Ack, State } from "./contract.ts";
