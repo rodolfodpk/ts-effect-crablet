@@ -187,6 +187,15 @@ No blocker: phase 2 can start.
   - "An action on a processor that is not there" has no button to click, so it became a call-level check against the same app (`actCall` → `NotFound` → the page's sentence).
   - Six tests, as before.
   - `problems.test.ts` and `api-base-url.test.ts` are unchanged.
+- **Corrected after a code review** (what the bullets above say of `poll` and of the reset no longer holds):
+  - auto refresh is a tick Subscription that runs `RereadProcessors` unless a read is in flight; with `poll` in the args each value had its own cached
+    list, and an old one was shown on switching;
+  - the args of both reads carry a session number: a 401 kept in the cache disconnected a later connection with the same token before it asked. An action's
+    answer carries it too, and one from an earlier session is ignored;
+  - the event log is read only on its tab, when it opens and for each search (always from the first page), never on focus; another filter's events are
+    not left on screen (`dropPrevious`);
+  - Reset in the dialog is disabled while another action is in flight.
+  - `test/cache.test.ts` plays the page with a real query cache and a fake application.
 - **Type escapes:** test 18 → 2, src unchanged (1).
 - **Dependencies:** `foldkit` and `@effect/platform-browser` removed.
 - **Build:** 394 kB (137 kB gzip), against 400 kB (135 kB) on Foldkit. No `node:` import.

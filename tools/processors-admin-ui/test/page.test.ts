@@ -20,6 +20,8 @@ const info = (over: Partial<ProcessorInfo> = {}): ProcessorInfo => ({
 // The queries the page has switched on (a disabled one is listed with no args).
 const reading = <Q extends { readonly args: unknown }>(s: { readonly queryInfo: ReadonlyArray<Q> }) => s.queryInfo.filter((q) => q.args !== undefined);
 
+const ticking = (s: { readonly subscriptions: ReadonlyArray<unknown> }) => s.subscriptions.length > 0;
+
 // Connected with the token "t0ken", the list read once.
 const connected = (processors: ReadonlyArray<ProcessorInfo>) =>
   Story.make(ProcessorsAdmin, {}).pipe(Effect.map((s) => s.send(Message.ChangedToken({ value: "t0ken" })).send(Message.SubmittedToken()).loaded("processors", processors)));
@@ -44,7 +46,7 @@ describe("connecting", () => {
         s.send(Message.ChangedToken({ value: "  s3cret " })).send(Message.SubmittedToken());
         expect(s.model.token).toBe("s3cret");
         expect(s.model.tokenInput).toBe("");
-        expect(reading(s)).toEqual([{ name: "processors", query: ListProcessors.key, args: { token: "s3cret", poll: true } }]);
+        expect(reading(s)).toEqual([{ name: "processors", query: ListProcessors.key, args: { token: "s3cret", session: 1 } }]);
         s.loaded("processors", [info()]);
       })
     ));
@@ -96,12 +98,50 @@ describe("refreshing", () => {
     run(
       Effect.gen(function* () {
         const s = yield* connected([info()]);
-        const poll = () => (s.queryInfo.find((q) => q.name === "processors")?.args as { poll: boolean } | undefined)?.poll;
-        expect(poll()).toBe(true);
-        s.send(Message.ToggledAutoRefresh()).loaded("processors", [info()]);
-        expect(poll()).toBe(false);
-        s.send(Message.ToggledAutoRefresh()).loaded("processors", [info()]).send(Message.ClickedTab({ tab: "events" })).loaded("processors", [info()]).loaded("events", []);
-        expect(poll()).toBe(false);
+        s.subscription("ticks", Message.Ticked()).expectExact(RereadProcessors).resolve(RereadProcessors, Component.noop);
+        const args = reading(s);
+        s.send(Message.ToggledAutoRefresh());
+        expect(ticking(s)).toBe(false);
+        // switching it is not another list: the one on screen is the one the next read replaces
+        expect(reading(s)).toEqual(args);
+        s.send(Message.ToggledAutoRefresh());
+        expect(ticking(s)).toBe(true);
+        s.send(Message.ClickedTab({ tab: "events" })).loaded("events", []);
+        expect(ticking(s)).toBe(false);
+        const off = yield* Story.make(ProcessorsAdmin, {});
+        expect(ticking(off)).toBe(false);
+      })
+    ));
+
+  test("a tick while the list is being read does not restart the read", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(ProcessorsAdmin, {});
+        s.send(Message.ChangedToken({ value: "t0ken" })).send(Message.SubmittedToken()).keepPending("processors").subscription("ticks", Message.Ticked()).expectNone();
+      })
+    ));
+
+  test("an answer to an action of an earlier session changes nothing in this one", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* connected([info()]);
+        s.send(Message.ClickedPause({ kind: "views", id: "x" })).expectExact(ActOnProcessor).keepPending(ActOnProcessor);
+        s.send(Message.RefusedToken()).send(Message.ChangedToken({ value: "other" })).send(Message.SubmittedToken()).loaded("processors", [info()]);
+        s.resolve(ActOnProcessor, Message.FailedAction({ session: 1, action: "pause", kind: "views", id: "x", problem: { _tag: "Unauthorized" } }));
+        expect(s.model.token).toBe("other");
+        s.send(Message.SucceededAction({ session: 1, action: "pause", kind: "views", id: "x", status: "PAUSED" }));
+        expect(s.model.notice).toBeNull();
+      })
+    ));
+
+  test("a reset cannot be confirmed while another action is in flight, and the button says so", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* connectedScene([info(), info({ id: "b", status: "FAILED", errorCount: 1 })]);
+        const yes = Locator.inside(HtmlLocator.role("alertdialog", { name: "Confirm reset" }), HtmlLocator.role("button", { name: "Reset" }));
+        s.click(HtmlLocator.role("button", { name: "Reset b" })).expect(yes).toBeDisabled(false);
+        s.click(HtmlLocator.role("button", { name: "Pause wallet-balance-view" })).expectExact(ActOnProcessor).keepPending(ActOnProcessor).expect(yes).toBeDisabled();
+        s.resolve(ActOnProcessor, Message.SucceededAction({ session: 1, action: "pause", kind: "views", id: "wallet-balance-view", status: "PAUSED" })).expect(yes).toBeDisabled(false);
       })
     ));
 });
@@ -114,9 +154,9 @@ describe("pause, resume and reset", () => {
         s.send(Message.ClickedPause({ kind: "views", id: "wallet-balance-view" })).expectExact(ActOnProcessor);
         expect(s.model.acting).toEqual({ kind: "views", id: "wallet-balance-view", action: "pause" });
         const issued = s.pending[0]?.command;
-        expect(issued?.args).toEqual({ token: "t0ken", action: "pause", kind: "views", id: "wallet-balance-view" });
+        expect(issued?.args).toEqual({ token: "t0ken", session: 1, action: "pause", kind: "views", id: "wallet-balance-view" });
         expect(issued?.invalidates).toEqual([ListProcessors]);
-        s.resolve(ActOnProcessor, Message.SucceededAction({ action: "pause", kind: "views", id: "wallet-balance-view", status: "PAUSED" }));
+        s.resolve(ActOnProcessor, Message.SucceededAction({ session: 1, action: "pause", kind: "views", id: "wallet-balance-view", status: "PAUSED" }));
         expect(s.model.acting).toBeNull();
         expect(s.model.notice).toEqual({ ok: true, text: describeAction("pause", "wallet-balance-view", "PAUSED") });
       })
@@ -127,8 +167,8 @@ describe("pause, resume and reset", () => {
       Effect.gen(function* () {
         const s = yield* connected([info()]);
         s.send(Message.ClickedPause({ kind: "views", id: "a" })).expectExact(ActOnProcessor).keepPending(ActOnProcessor).send(Message.ClickedResume({ kind: "views", id: "b" }));
-        expect(s.pending.map((p) => p.command.args)).toEqual([{ token: "t0ken", action: "pause", kind: "views", id: "a" }]);
-        s.resolve(ActOnProcessor, Message.SucceededAction({ action: "pause", kind: "views", id: "a", status: "PAUSED" }));
+        expect(s.pending.map((p) => p.command.args)).toEqual([{ token: "t0ken", session: 1, action: "pause", kind: "views", id: "a" }]);
+        s.resolve(ActOnProcessor, Message.SucceededAction({ session: 1, action: "pause", kind: "views", id: "a", status: "PAUSED" }));
       })
     ));
 
@@ -141,7 +181,7 @@ describe("pause, resume and reset", () => {
         s.send(Message.ConfirmedReset()).expectExact(ActOnProcessor);
         expect(s.model.confirmingReset).toBeNull();
         expect(s.model.acting).toEqual({ kind: "views", id: "wallet-balance-view", action: "reset" });
-        s.resolve(ActOnProcessor, Message.SucceededAction({ action: "reset", kind: "views", id: "wallet-balance-view", status: "ACTIVE" }));
+        s.resolve(ActOnProcessor, Message.SucceededAction({ session: 1, action: "reset", kind: "views", id: "wallet-balance-view", status: "ACTIVE" }));
         s.send(Message.ClickedReset({ kind: "views", id: "x" })).send(Message.CancelledReset()).expectNone();
         expect(s.model.confirmingReset).toBeNull();
         s.send(Message.ConfirmedReset()).expectNone();
@@ -152,10 +192,10 @@ describe("pause, resume and reset", () => {
     run(
       Effect.gen(function* () {
         const s = yield* connected([info()]);
-        s.send(Message.ClickedPause({ kind: "views", id: "gone" })).resolve(ActOnProcessor, Message.FailedAction({ action: "pause", kind: "views", id: "gone", problem: { _tag: "NotFound", detail: 'No processor "gone" of kind "views".' } }));
+        s.send(Message.ClickedPause({ kind: "views", id: "gone" })).resolve(ActOnProcessor, Message.FailedAction({ session: 1, action: "pause", kind: "views", id: "gone", problem: { _tag: "NotFound", detail: 'No processor "gone" of kind "views".' } }));
         expect(s.model.notice).toEqual({ ok: false, text: 'Could not pause gone: No processor "gone" of kind "views".' });
         expect(s.model.acting).toBeNull();
-        s.send(Message.ClickedPause({ kind: "views", id: "x" })).resolve(ActOnProcessor, Message.FailedAction({ action: "pause", kind: "views", id: "x", problem: { _tag: "Unauthorized" } }));
+        s.send(Message.ClickedPause({ kind: "views", id: "x" })).resolve(ActOnProcessor, Message.FailedAction({ session: 1, action: "pause", kind: "views", id: "x", problem: { _tag: "Unauthorized" } }));
         expect(s.model.token).toBeNull();
       })
     ));
@@ -211,8 +251,8 @@ describe("the page as a person uses it", () => {
           .toExist()
           .click(Locator.inside(HtmlLocator.role("alertdialog", { name: "Confirm reset" }), HtmlLocator.role("button", { name: "Reset" })))
           .expectExact(ActOnProcessor);
-        expect(s.pending[0]?.command.args).toEqual({ token: "s3cret", action: "reset", kind: "views", id: "wallet-summary-view" });
-        s.resolve(ActOnProcessor, Message.SucceededAction({ action: "reset", kind: "views", id: "wallet-summary-view", status: "ACTIVE" }))
+        expect(s.pending[0]?.command.args).toEqual({ token: "s3cret", session: 1, action: "reset", kind: "views", id: "wallet-summary-view" });
+        s.resolve(ActOnProcessor, Message.SucceededAction({ session: 1, action: "reset", kind: "views", id: "wallet-summary-view", status: "ACTIVE" }))
           .loaded("processors", [info(), { ...failed, status: "ACTIVE", errorCount: 0, lastError: null }])
           .expect(Locator.text("Reset wallet-summary-view: its error count is cleared and it is ACTIVE. Its cursor did not move."))
           .toExist();
@@ -248,7 +288,7 @@ describe("the page as a person uses it", () => {
           .expectExact(ActOnProcessor)
           .expect(HtmlLocator.role("button", { name: "Resume wallet-balance-view" }))
           .toBeDisabled()
-          .resolve(ActOnProcessor, Message.SucceededAction({ action: "resume", kind: "views", id: "wallet-balance-view", status: "ACTIVE" }));
+          .resolve(ActOnProcessor, Message.SucceededAction({ session: 1, action: "resume", kind: "views", id: "wallet-balance-view", status: "ACTIVE" }));
       })
     ));
 });
@@ -265,8 +305,8 @@ describe("the event log tab", () => {
         const s = yield* connected([]);
         s.send(Message.ChangedTypes({ value: "WalletOpened, DepositMade" })).send(Message.ChangedTags({ value: "wallet_id=w1" })).send(Message.ClickedTab({ tab: "events" }));
         expect(s.model.tab).toBe("events");
-        expect(s.queryInfo.find((q) => q.name === "events")).toEqual({ name: "events", query: ListEvents.key, args: { token: "t0ken", types: ["WalletOpened", "DepositMade"], tags: ["wallet_id=w1"] } });
-        s.loaded("processors", []).loaded("events", [{ events: [event("1")], cursor: "9/1", more: true }]);
+        expect(s.queryInfo.find((q) => q.name === "events")).toEqual({ name: "events", query: ListEvents.key, args: { token: "t0ken", session: 1, types: ["WalletOpened", "DepositMade"], tags: ["wallet_id=w1"] } });
+        s.loaded("events", [{ events: [event("1")], cursor: "9/1", more: true }]);
         s.send(Message.ClickedMoreEvents());
         expect(s.loadingMore).toEqual(["events"]);
         s.loadedMore("events", { events: [event("2")], cursor: "9/2", more: false });
@@ -274,8 +314,25 @@ describe("the event log tab", () => {
         expect(ProcessorsAdmin.update(s.model, Message.SubmittedEventFilter(), {}).lists).toEqual([{ name: "events", op: "reset" }]);
         // another search is another list
         s.send(Message.ChangedTypes({ value: "DepositMade" })).send(Message.SubmittedEventFilter());
-        expect(s.queryInfo.find((q) => q.name === "events")?.args).toEqual({ token: "t0ken", types: ["DepositMade"], tags: ["wallet_id=w1"] });
-        s.loaded("processors", []).loaded("events", [{ events: [], cursor: "0/0", more: false }]);
+        expect(s.queryInfo.find((q) => q.name === "events")?.args).toEqual({ token: "t0ken", session: 1, types: ["DepositMade"], tags: ["wallet_id=w1"] });
+        s.loaded("events", [{ events: [], cursor: "0/0", more: false }]);
+        // off its tab, the log is not read
+        s.send(Message.ClickedTab({ tab: "processors" }));
+        expect(reading(s).map((q) => q.name)).toEqual(["processors"]);
+      })
+    ));
+
+  test("what is on screen is an answer to what was asked: not another filter's events, nor another session's list", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* connectedScene([info()]);
+        s.click(HtmlLocator.role("button", { name: "Events" })).loaded("events", [{ events: [event("1")], cursor: "9/1", more: false }]).expect(Locator.text("WalletOpened")).toExist();
+        s.type(HtmlLocator.label("Event types"), "DepositMade").submit(HtmlLocator.role("form", { name: "Event filter" }));
+        s.expect(Locator.text("Loading events...")).toExist().expect(Locator.text("WalletOpened")).toBeAbsent();
+        s.loadFailed("events", { _tag: "Unauthorized" });
+        s.type(HtmlLocator.label("Admin token"), "other").submit(HtmlLocator.role("form", { name: "Connect form" }));
+        s.expect(Locator.text("The balance of each wallet")).toBeAbsent();
+        s.loaded("processors", [info()]);
       })
     ));
 
@@ -283,7 +340,7 @@ describe("the event log tab", () => {
     run(
       Effect.gen(function* () {
         const s = yield* connected([]);
-        s.send(Message.ClickedTab({ tab: "events" })).loaded("processors", []).loadFailed("events", { _tag: "Unauthorized" });
+        s.send(Message.ClickedTab({ tab: "events" })).loadFailed("events", { _tag: "Unauthorized" });
         expect(s.model.token).toBeNull();
         expect(s.model.tab).toBe("processors");
       })
@@ -294,7 +351,6 @@ describe("the event log tab", () => {
       Effect.gen(function* () {
         const s = yield* connectedScene([]);
         s.click(HtmlLocator.role("button", { name: "Events" }))
-          .loaded("processors", [])
           .loaded("events", [{ events: [event("1"), event("2", { eventId: "e2", type: "Legacy", data: null, dataShown: false, metadataShown: false })], cursor: "9/2", more: false }])
           .expect(Locator.text("metadata withheld: the application shows none"))
           .toExist()

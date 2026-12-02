@@ -3,10 +3,10 @@
 // It is not tied to any application. The wire format (routes, response Schemas, the problems) comes from @crablet/processors-http through ./api.ts, and a processor's `kind`
 // and `id` are shown as the application named them. `import type` for types: Node strips types but does not drop imports, and the tests and the end-to-end check
 // import this file without a DOM.
-import { Effect, Option, Schema } from "effect";
+import { Duration, Effect, Option, Schema, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import { AsyncResult } from "effect/reactivity";
-import { Command, Component, Head, Query, UiSchema } from "effect/ui";
+import { Command, Component, Head, Query, Subscription, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { EventPage, LoggedEvent, Problem, ProcessorInfo, actCall, eventsCall, listCall, problemFromError } from "./api.ts";
 
@@ -23,6 +23,9 @@ export const Model = Schema.Struct({
   // What the person is typing, and the token in use once they connected. The token is kept in memory only.
   tokenInput: Schema.String,
   token: Schema.NullOr(Schema.String),
+  // Which connection this is, counted up at each one. Reads are cached per session (a refusal kept
+  // from an earlier one would end this one before it asked), and the answer to an action of an earlier one is ignored.
+  session: Schema.Int,
   // An action that has been sent and not answered: its buttons wait.
   acting: Schema.NullOr(Schema.Struct({ ...Target.fields, action: ActionName })),
   // A reset that was asked for and is waiting for a yes (it restarts a processor, so it asks).
@@ -45,6 +48,7 @@ export const Message = UiSchema.TaggedEnum({
   SubmittedToken: {},
   ClickedRefresh: {},
   ToggledAutoRefresh: {},
+  Ticked: {},
   // The application answered 401 to a read: the token is no good.
   RefusedToken: {},
 
@@ -53,8 +57,8 @@ export const Message = UiSchema.TaggedEnum({
   ClickedReset: { kind: Schema.String, id: Schema.String },
   ConfirmedReset: {},
   CancelledReset: {},
-  SucceededAction: { action: ActionName, kind: Schema.String, id: Schema.String, status: Schema.String },
-  FailedAction: { action: ActionName, kind: Schema.String, id: Schema.String, problem: Problem },
+  SucceededAction: { session: Schema.Int, action: ActionName, kind: Schema.String, id: Schema.String, status: Schema.String },
+  FailedAction: { session: Schema.Int, action: ActionName, kind: Schema.String, id: Schema.String, problem: Problem },
 
   ClickedTab: { tab: Tab },
   ChangedTypes: { value: Schema.String },
@@ -66,14 +70,12 @@ export type Message = typeof Message.Type;
 
 // READS: queries. Each captures the HTTP client when its Layer is built; a refusal is a `Problem` in the query's error, not an exception.
 
-// While connected, on the Processors tab, with auto refresh on, the list is read again every few seconds. `poll` is in the args so the Model can switch it.
-export const refreshEvery = "5 seconds";
+// The list. While connected, on the Processors tab, with auto refresh on, it is read again every few seconds (`ticks`, below).
 export class ListProcessors extends Query.Service<ListProcessors>()("admin/ListProcessors", {
-  args: { token: Schema.String, poll: Schema.Boolean },
+  args: { token: Schema.String, session: Schema.Int },
   success: Schema.Array(ProcessorInfo),
   error: Problem,
-  staleTime: "0 seconds",
-  refetchInterval: (_result, { poll }) => (poll ? refreshEvery : undefined)
+  staleTime: "0 seconds"
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -83,16 +85,17 @@ export class ListProcessors extends Query.Service<ListProcessors>()("admin/ListP
   );
 }
 
-// The event log, page by page: "More" reads on from the last page's cursor and appends.
+// The event log, page by page: "More" reads on from the last page's cursor and appends. It is read when asked (a search), and never by itself: reading it
+// again reads every page it holds.
 export class ListEvents extends Query.InfiniteService<ListEvents>()("admin/ListEvents", {
-  args: { token: Schema.String, types: Schema.Array(Schema.String), tags: Schema.Array(Schema.String) },
+  args: { token: Schema.String, session: Schema.Int, types: Schema.Array(Schema.String), tags: Schema.Array(Schema.String) },
   page: EventPage,
   items: (page) => page.events,
   key: (event) => event.eventId,
   error: Problem,
   cursor: Schema.String,
   next: (last) => (last.more ? Option.some(last.cursor) : Option.none()),
-  staleTime: "0 seconds"
+  staleTime: Duration.infinity
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -107,18 +110,18 @@ export class ListEvents extends Query.InfiniteService<ListEvents>()("admin/ListE
 
 // #region command
 export class ActOnProcessor extends Command.Service<ActOnProcessor>()("admin/ActOnProcessor", {
-  args: { token: Schema.String, action: ActionName, kind: Schema.String, id: Schema.String },
+  args: { token: Schema.String, session: Schema.Int, action: ActionName, kind: Schema.String, id: Schema.String },
   success: Message,
   invalidates: () => [ListProcessors]
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const http = yield* HttpClient.HttpClient;
-      return ({ token, action, kind, id }) =>
+      return ({ token, session, action, kind, id }) =>
         actCall(token, action, kind, id).pipe(
           Effect.match({
-            onSuccess: (result) => Message.SucceededAction({ action, kind, id, status: result.status }),
-            onFailure: (error) => Message.FailedAction({ action, kind, id, problem: problemFromError(error) })
+            onSuccess: (result) => Message.SucceededAction({ session, action, kind, id, status: result.status }),
+            onFailure: (error) => Message.FailedAction({ session, action, kind, id, problem: problemFromError(error) })
           }),
           Effect.provideService(HttpClient.HttpClient, http)
         );
@@ -131,6 +134,9 @@ export class ActOnProcessor extends Command.Service<ActOnProcessor>()("admin/Act
 export class RereadProcessors extends Command.Service<RereadProcessors>()("admin/RereadProcessors", { invalidates: () => [ListProcessors] }) {
   static readonly layer = this.toLayer(() => Effect.succeed(Component.noop));
 }
+
+export const refreshEvery = "5 seconds";
+const ticks = Subscription.make("ticks", Stream.tick(refreshEvery).pipe(Stream.map(() => Message.Ticked())));
 
 // HELPERS: pure, tested on their own
 
@@ -319,7 +325,7 @@ const processorsView = (processors: Processors, model: Model, h: H) => [
     ? null
     : h.div.class("confirm").attrs({ role: "alertdialog", "aria-label": "Confirm reset" }).children(
         h.p.children(`Reset ${model.confirmingReset.id}? This clears its error count and restarts it. It does not move its cursor, so it carries on from where it stopped.`),
-        h.button.on("click", Message.ConfirmedReset()).children("Reset"),
+        h.button.disabled(model.acting !== null).on("click", Message.ConfirmedReset()).children("Reset"),
         h.button.on("click", Message.CancelledReset()).children("Cancel")
       ),
   listView(processors, model, h),
@@ -350,13 +356,12 @@ const isBlank = (value: string): boolean => value.trim() === "";
 const startAction = (model: Model, action: "pause" | "resume" | "reset", kind: string, id: string) =>
   model.token === null || model.acting !== null
     ? null
-    : { model: { ...model, acting: { kind, id, action }, notice: null }, command: ActOnProcessor.make({ token: model.token, action, kind, id }) };
+    : { model: { ...model, acting: { kind, id, action }, notice: null }, command: ActOnProcessor.make({ token: model.token, session: model.session, action, kind, id }) };
 
 // What the page is left with when the application refuses the token: it asks for another instead of retrying with one the application said no to.
 const disconnected = (model: Model): Model => ({ ...model, token: null, acting: null, confirmingReset: null, notice: null, tab: "processors", eventFilter: null });
 
 const filterOf = (model: Model) => ({ types: [...splitList(model.typesInput)], tags: [...splitList(model.tagsInput)] });
-const sameFilter = (a: typeof EventFilter.Type | null, b: typeof EventFilter.Type) => a !== null && JSON.stringify(a) === JSON.stringify(b);
 
 // A 401 on a read, as the query's `onChange` sees it: on the list itself, or on the event log's first pages or its next one.
 const refused = <A>(result: AsyncResult.AsyncResult<A, Problem>) => Option.exists(AsyncResult.error(result), (problem) => problem._tag === "Unauthorized");
@@ -364,6 +369,7 @@ const refused = <A>(result: AsyncResult.AsyncResult<A, Problem>) => Option.exist
 export const initialModel: Model = {
   tokenInput: "",
   token: null,
+  session: 0,
   acting: null,
   confirmingReset: null,
   notice: null,
@@ -382,12 +388,16 @@ export const ProcessorsAdmin = Html.component({
   queries: {
     processors: {
       query: ListProcessors,
-      args: ({ model }) => (model.token === null ? undefined : { token: model.token, poll: model.autoRefresh && model.tab === "processors" }),
+      args: ({ model }) => (model.token === null ? undefined : { token: model.token, session: model.session }),
+      // An earlier session's list is not this one's.
+      dropPrevious: true,
       onChange: (result) => (refused(result) ? Message.RefusedToken() : undefined)
     },
     events: {
       query: ListEvents,
-      args: ({ model }) => (model.token === null || model.eventFilter === null ? undefined : { token: model.token, ...model.eventFilter }),
+      args: ({ model }) => (model.token === null || model.tab !== "events" || model.eventFilter === null ? undefined : { token: model.token, session: model.session, ...model.eventFilter }),
+      // Another filter's events are not the answer to this one.
+      dropPrevious: true,
       onChange: (result) => (refused(result) || (AsyncResult.isSuccess(result) && result.value.more._tag === "Failed" && result.value.more.error._tag === "Unauthorized") ? Message.RefusedToken() : undefined)
     }
   }
@@ -395,8 +405,10 @@ export const ProcessorsAdmin = Html.component({
   init: () => initialModel,
   update: {
     ChangedToken: ($, { value }) => $.evolve({ tokenInput: value }),
-    SubmittedToken: ($) => (isBlank($.model.tokenInput) ? $.model : $.set({ ...disconnected($.model), token: $.model.tokenInput.trim(), tokenInput: "" })),
+    SubmittedToken: ($) => (isBlank($.model.tokenInput) ? $.model : $.set({ ...disconnected($.model), token: $.model.tokenInput.trim(), session: $.model.session + 1, tokenInput: "" })),
     ClickedRefresh: ($) => ($.model.token === null ? $.model : $.run(RereadProcessors.make())),
+    // Reading again would restart a read in flight, so a read slower than the tick would never finish.
+    Ticked: ($) => ($.queries.processors.waiting ? $.model : $.run(RereadProcessors.make())),
     ToggledAutoRefresh: ($) => $.evolve({ autoRefresh: (on) => !on }),
     RefusedToken: ($) => disconnected($.model),
 
@@ -412,23 +424,22 @@ export const ProcessorsAdmin = Html.component({
     ConfirmedReset: ($) => {
       const target = $.model.confirmingReset;
       const started = target === null ? null : startAction({ ...$.model, confirmingReset: null }, "reset", target.kind, target.id);
+      // Not while another action is in flight: the question stays, with its Reset button disabled.
       return started === null ? $.model : $.set(started.model).run(started.command);
     },
     CancelledReset: ($) => $.evolve({ confirmingReset: null }),
-    SucceededAction: ($, { action, id, status }) => $.evolve({ acting: null, notice: { ok: true, text: describeAction(action, id, status) } }),
-    FailedAction: ($, { action, id, problem }) =>
-      problem._tag === "Unauthorized" ? disconnected($.model) : $.evolve({ acting: null, notice: { ok: false, text: `Could not ${action} ${id}: ${describeProblem(problem)}` } }),
+    SucceededAction: ($, { session, action, id, status }) => session !== $.model.session ? $.model : $.evolve({ acting: null, notice: { ok: true, text: describeAction(action, id, status) } }),
+    FailedAction: ($, { session, action, id, problem }) =>
+      session !== $.model.session ? $.model : problem._tag === "Unauthorized" ? disconnected($.model) : $.evolve({ acting: null, notice: { ok: false, text: `Could not ${action} ${id}: ${describeProblem(problem)}` } }),
 
-    // The event log is read when its tab is first opened, and again for each search: a new filter is a new list, the same one is read again from its first page.
+    // The event log is read when its tab is first opened, and for each search, from its first page. Coming back to the tab shows what was read.
     ClickedTab: ($, { tab }) => $.evolve({ tab, eventFilter: (filter) => (tab === "events" && filter === null ? filterOf($.model) : filter) }),
     ChangedTypes: ($, { value }) => $.evolve({ typesInput: value }),
     ChangedTags: ($, { value }) => $.evolve({ tagsInput: value }),
-    SubmittedEventFilter: ($) => {
-      const filter = filterOf($.model);
-      return sameFilter($.model.eventFilter, filter) ? $.reset("events") : $.evolve({ eventFilter: filter });
-    },
+    SubmittedEventFilter: ($) => $.evolve({ eventFilter: () => filterOf($.model) }).reset("events"),
     ClickedMoreEvents: ($) => $.loadMore("events")
   },
+  subscriptions: ({ model }) => (model.token !== null && model.autoRefresh && model.tab === "processors" ? [ticks] : []),
   head: ({ model }) => [Head.title(model.tab === "events" ? "Events" : "Processors")],
   view: (h, model) => page(h, model, h.queries.processors, h.queries.events)
 });
