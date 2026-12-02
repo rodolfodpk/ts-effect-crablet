@@ -1,70 +1,94 @@
-// The course-enrolment page: define a course, subscribe a student, look a course up.
+// The course-enrolment page: define a course, subscribe a student, look a course up, and see the list move when anyone writes.
 //
 // The wire format (routes, response Schemas, the domain errors a refusal carries) comes from the API definition the server
 // serves, through ./api.ts. `import type` for types: Node strips types but does not drop imports, and the tests and the
 // end-to-end check import this file without a DOM.
-import { Effect, Schema, Stream } from "effect";
-import { Http, Subscription } from "foldkit";
-import type { Runtime, Update } from "foldkit";
-import * as AsyncData from "foldkit/asyncData";
-import * as Command from "foldkit/command";
-import * as FieldValidation from "foldkit/fieldValidation";
-import type { Document, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
-import { CommandOutcome, CourseResponse, Problem, defineCourseCall, getCourse, listCourses, problemFromError, reconnecting, seatMapChanges, subscribeCall } from "./api.ts";
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
+import { HttpClient } from "effect/http";
+import { AsyncResult } from "effect/reactivity";
+import { Command, Head, Query, Subscription, UiSchema, Validation } from "effect/ui";
+import type { View } from "effect/ui";
+import { Html } from "effect/ui/html";
+import {
+  CommandOutcome,
+  CoursePage,
+  CourseResponse,
+  Problem,
+  defineCourseCall,
+  getCourse,
+  listCourses,
+  problemFromError,
+  reconnecting,
+  seatMapChanges,
+  subscribeCall
+} from "./api.ts";
 
-// MODEL
+// MODEL: what the page holds of its own. The course list and the course on show are not here: they are the `ListCourses` and `GetCourse` queries',
+// and the Model holds only what to read (their args).
 
-const Text = FieldValidation.Field(Schema.String);
 // How the page read the data back after a write: with the write's marker (the server waits for the seat map to have that write; a repeat's marker
 // is the earlier write's), with `latest` (the answer had no marker - nothing written and nothing earlier to point at: the read waits for everything
 // committed so far), or `eventual` (the checkbox is off: the read does not wait, so it may be stale).
 export const ReadBack = Schema.Literals(["with_marker", "latest", "eventual"]);
-export type ReadBack = typeof ReadBack.Type
-const Defined = Schema.Struct({ courseId: Schema.String, capacity: Schema.Int, outcome: CommandOutcome, readBack: ReadBack });
-const Subscribed = Schema.Struct({ studentId: Schema.String, courseId: Schema.String, outcome: CommandOutcome, readBack: ReadBack });
+export type ReadBack = typeof ReadBack.Type;
 
-export const Lookup = AsyncData.Schema(CourseResponse, Problem);
-// The course list as shown: every page loaded so far, and the cursor of the next one (null on the last page).
-const CoursesShown = Schema.Struct({ items: Schema.Array(CourseResponse), next: Schema.NullOr(Schema.String) });
-export const CourseList = AsyncData.Schema(CoursesShown, Problem);
-export const DefineResult = AsyncData.Schema(Defined, Problem);
-export const SubscribeResult = AsyncData.Schema(Subscribed, Problem);
+// How a read asks to be consistent: `consistentWith` is a write's marker or `latest`, null for a read that asks nothing (the server's default
+// applies); `eventual` asks not to wait. `read` numbers the page's reads: a new read with the same consistency is a new number, so it goes to the
+// server instead of being answered from what the page already has.
+const readFields = { consistentWith: Schema.NullOr(Schema.String), eventual: Schema.Boolean, read: Schema.Int };
+const ListArgs = Schema.Struct({ q: Schema.String, ...readFields });
+const LookupArgs = Schema.Struct({ courseId: Schema.String, ...readFields });
+type Consistency = { readonly consistentWith: string | null; readonly eventual: boolean };
+const plain: Consistency = { consistentWith: null, eventual: false };
 
 // The live-update feed: not connected yet, connected, or dropped and waiting to reconnect.
 export const FeedState = Schema.Literals(["connecting", "live", "reconnecting"]);
+
+// VALIDATION: the first line of defence, on the page. The server enforces the same rules and answers a 400 problem otherwise (it does not report
+// which field, so the page checks fields itself). Whitespace alone counts as empty; a field shows its result once it was edited, every field once a
+// submit was tried.
+const isBlank = (value: string): boolean => value.trim() === "";
+const required = { required: "Required.", isEmpty: isBlank };
+export const DefineForm = Validation.make(
+  {
+    courseId: required,
+    capacity: { ...required, rules: [[(value: string) => /^[0-9]+$/.test(value.trim()) && Number(value) >= 1, "Capacity must be a whole number, 1 or more."]] }
+  },
+  { mode: "onChange" }
+);
+export const SubscribeForm = Validation.make({ studentId: required, courseId: required }, { mode: "onChange" });
+
+// What a write did: nothing yet, sent and not answered, done (with how the page read it back), or refused.
+const Defined = Schema.Struct({ courseId: Schema.String, capacity: Schema.Int, outcome: CommandOutcome, readBack: ReadBack });
+const Subscribed = Schema.Struct({ studentId: Schema.String, courseId: Schema.String, outcome: CommandOutcome, readBack: ReadBack });
+const writeResult = <S extends Schema.Top>(data: S) =>
+  Schema.Union([Schema.TaggedStruct("Idle", {}), Schema.TaggedStruct("Working", {}), Schema.TaggedStruct("Done", { data }), Schema.TaggedStruct("Failed", { problem: Problem })]);
+export const DefineResult = writeResult(Defined);
+export const SubscribeResult = writeResult(Subscribed);
 
 export const Model = Schema.Struct({
   feed: FeedState,
   // After a write, read back with its marker (`?consistentWith=<marker>`): the server answers the read only once the seat map (the view the
   // lookup and the list read) has that write. Off: the read-back asks not to wait (`?consistency=eventual`), and may be stale.
   readWithMarker: Schema.Boolean,
-  // The course list: what the user typed into the filter, the filter in effect, and the pages loaded.
-  courses: Schema.Struct({ filter: Schema.String, applied: Schema.String, result: CourseList.schema }),
+  // How many reads the page has asked for: the next one's `read`.
+  reads: Schema.Int,
+  // The course list: what the user typed into the filter, and what is read (the filter in effect, and how).
+  courses: Schema.Struct({ filter: Schema.String, args: ListArgs }),
+  // The course looked up: what the user typed, and what is read (null until something is looked up).
+  lookupInput: Schema.String,
+  lookup: Schema.NullOr(LookupArgs),
   // The course the last write was about, until the user looks something up themselves: a "no such course" for it means
   // "not in the seat map yet", not "does not exist".
   justWrote: Schema.NullOr(Schema.String),
-  lookupCourseId: Schema.String,
-  lookup: Lookup.schema,
-  define: Schema.Struct({ courseId: Text, capacity: Text, result: DefineResult.schema }),
-  subscribe: Schema.Struct({ studentId: Text, courseId: Text, result: SubscribeResult.schema })
+  define: Schema.Struct({ form: DefineForm.State, result: DefineResult }),
+  subscribe: Schema.Struct({ form: SubscribeForm.State, result: SubscribeResult })
 });
-export type Model = typeof Model.Type
-
-// VALIDATION: the first line of defence, on the page. The server enforces the same rules and answers a 400 problem
-// otherwise (it does not report which field, so the page checks fields itself).
-
-const isBlank = (value: string): boolean => value.trim() === "";
-export const requiredRules = FieldValidation.makeRules({ required: "Required.", isEmpty: isBlank });
-export const capacityRules = FieldValidation.makeRules({
-  required: "Required.",
-  isEmpty: isBlank,
-  rules: [[(value: string) => /^[0-9]+$/.test(value.trim()) && Number(value) >= 1, "Capacity must be a whole number, 1 or more."]]
-});
+export type Model = typeof Model.Type;
 
 // MESSAGE
 
-export const Message = defineMessageUnion({
+export const Message = UiSchema.TaggedEnum({
   // From the live-update feed (see `subscriptions`): the seat map moved (also the first thing every connection says), or the connection dropped.
   ReceivedSeatMapPing: {},
   LostSeatMapFeed: {},
@@ -75,13 +99,9 @@ export const Message = defineMessageUnion({
   SubmittedCourseFilter: {},
   ClickedMoreCourses: {},
   ClickedCourse: { courseId: Schema.String },
-  SucceededFetchCourses: { items: Schema.Array(CourseResponse), next: Schema.NullOr(Schema.String), append: Schema.Boolean },
-  FailedFetchCourses: { problem: Problem },
 
   ChangedLookupCourseId: { value: Schema.String },
   SubmittedLookup: {},
-  SucceededFetchCourse: { course: CourseResponse },
-  FailedFetchCourse: { problem: Problem },
 
   ChangedDefineCourseId: { value: Schema.String },
   ChangedDefineCapacity: { value: Schema.String },
@@ -95,245 +115,120 @@ export const Message = defineMessageUnion({
   SucceededSubscribe: { studentId: Schema.String, courseId: Schema.String, outcome: CommandOutcome },
   FailedSubscribe: { problem: Problem }
 });
-export type Message = typeof Message.Type
+export type Message = typeof Message.Type;
 
-// COMMANDS: each runs one call and ends in a Succeeded or a Failed Message. A refusal is not an exception: it is a
-// `Problem` the update function matches on.
+// READS: queries. Each captures the HTTP client when its Layer is built; a refusal is a `Problem` in the query's error, not an exception.
 
-// `consistentWith` is a write's marker or `latest`, null for a read that asks nothing (the server's default applies); `eventual` asks not to wait.
-export const FetchCourses = Command.define("FetchCourses", {
-  args: { q: Schema.String, after: Schema.NullOr(Schema.String), append: Schema.Boolean, consistentWith: Schema.NullOr(Schema.String), eventual: Schema.optionalKey(Schema.Boolean) },
-  messages: [Message.SucceededFetchCourses, Message.FailedFetchCourses],
-  execute: ({ q, after, append, consistentWith, eventual }) =>
-    listCourses({ q, after, consistentWith, ...(eventual === true ? { eventual } : {}) }).pipe(
-      Effect.map((page) => Message.SucceededFetchCourses({ items: page.items, next: page.next, append })),
-      Effect.catch((error) => Effect.succeed(Message.FailedFetchCourses({ problem: problemFromError(error) }))),
-      Effect.provide(Http.layer)
-    )
-});
+const consistencyOf = ({ consistentWith, eventual }: Consistency) => ({ consistentWith, ...(eventual ? { eventual } : {}) });
 
-export const FetchCourse = Command.define("FetchCourse", {
-  args: { courseId: Schema.String, consistentWith: Schema.NullOr(Schema.String), eventual: Schema.optionalKey(Schema.Boolean) },
-  messages: [Message.SucceededFetchCourse, Message.FailedFetchCourse],
-  execute: ({ courseId, consistentWith, eventual }) =>
-    getCourse(courseId, { consistentWith, ...(eventual === true ? { eventual } : {}) }).pipe(
-      Effect.map((course) => Message.SucceededFetchCourse({ course })),
-      Effect.catch((error) => Effect.succeed(Message.FailedFetchCourse({ problem: problemFromError(error) }))),
-      Effect.provide(Http.layer)
-    )
-});
+// The course list, page by page: "More" reads on from the last page's cursor and appends.
+export class ListCourses extends Query.InfiniteService<ListCourses>()("courses/ListCourses", {
+  args: ListArgs.fields,
+  page: CoursePage,
+  items: (page) => page.items,
+  key: (course) => course.courseId,
+  error: Problem,
+  cursor: Schema.String,
+  next: (last) => Option.fromNullishOr(last.next),
+  staleTime: "0 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return (args, cursor) =>
+        listCourses({ q: args.q, after: Option.getOrNull(cursor), ...consistencyOf(args) }).pipe(Effect.mapError(problemFromError), Effect.provideService(HttpClient.HttpClient, http));
+    })
+  );
+}
 
-export const DefineCourse = Command.define("DefineCourse", {
+export class GetCourse extends Query.Service<GetCourse>()("courses/GetCourse", {
+  args: LookupArgs.fields,
+  success: CourseResponse,
+  error: Problem,
+  staleTime: "0 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return (args) => getCourse(args.courseId, consistencyOf(args)).pipe(Effect.mapError(problemFromError), Effect.provideService(HttpClient.HttpClient, http));
+    })
+  );
+}
+
+// WRITES: Commands. Each runs one call and ends in a Succeeded or a Failed Message: a refusal is a `Problem` the update matches on, not an exception.
+// They invalidate nothing: what a write is read back with (its marker) is only known from its answer, so `update` asks for that read.
+
+export class DefineCourse extends Command.Service<DefineCourse>()("courses/DefineCourse", {
   args: { courseId: Schema.String, capacity: Schema.Int },
-  messages: [Message.SucceededDefineCourse, Message.FailedDefineCourse],
-  execute: ({ courseId, capacity }) =>
-    defineCourseCall(courseId, capacity).pipe(
-      Effect.map((outcome) => Message.SucceededDefineCourse({ courseId, capacity, outcome })),
-      Effect.catch((error) => Effect.succeed(Message.FailedDefineCourse({ problem: problemFromError(error) }))),
-      Effect.provide(Http.layer)
-    )
-});
+  success: Message
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return ({ courseId, capacity }) =>
+        defineCourseCall(courseId, capacity).pipe(
+          Effect.match({
+            onSuccess: (outcome) => Message.SucceededDefineCourse({ courseId, capacity, outcome }),
+            onFailure: (error) => Message.FailedDefineCourse({ problem: problemFromError(error) })
+          }),
+          Effect.provideService(HttpClient.HttpClient, http)
+        );
+    })
+  );
+}
 
 // #region command
-export const SubscribeStudent = Command.define("SubscribeStudent", {
+export class SubscribeStudent extends Command.Service<SubscribeStudent>()("courses/SubscribeStudent", {
   args: { studentId: Schema.String, courseId: Schema.String },
-  messages: [Message.SucceededSubscribe, Message.FailedSubscribe],
-  execute: ({ studentId, courseId }) =>
-    subscribeCall(studentId, courseId).pipe(
-      Effect.map((outcome) => Message.SucceededSubscribe({ studentId, courseId, outcome })),
-      Effect.catch((error) => Effect.succeed(Message.FailedSubscribe({ problem: problemFromError(error) }))),
-      Effect.provide(Http.layer)
-    )
-});
+  success: Message
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return ({ studentId, courseId }) =>
+        subscribeCall(studentId, courseId).pipe(
+          Effect.match({
+            onSuccess: (outcome) => Message.SucceededSubscribe({ studentId, courseId, outcome }),
+            onFailure: (error) => Message.FailedSubscribe({ problem: problemFromError(error) })
+          }),
+          Effect.provideService(HttpClient.HttpClient, http)
+        );
+    })
+  );
+}
 // #endregion command
 
-// UPDATE
-
-// After a write, read the course the write was about: this is "read your own writes". With the checkbox on, the read carries the write's marker
-// (a repeat carries the earlier write's; `latest` when the answer had none) and the server waits for the seat map; off, it asks not to wait and may be stale.
-const readBack = (model: Model, courseId: string, outcome: CommandOutcome) => {
-  const kind: ReadBack = !model.readWithMarker ? "eventual" : outcome.marker === null ? "latest" : "with_marker";
-  const read = kind === "eventual" ? { consistentWith: null, eventual: true } : { consistentWith: kind === "latest" ? "latest" : outcome.marker };
-  return {
-    kind,
-    lookupCourseId: courseId,
-    justWrote: courseId,
-    lookup: AsyncData.Loading(),
-    // the list is read back too, from its first page, under the filter in effect
-    commands: [FetchCourse({ courseId, ...read }), FetchCourses({ q: model.courses.applied, after: null, append: false, ...read })]
-  };
-};
-
-export const update = (model: Model, message: Message) =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    // The seat map moved: read again what the page shows from it - the list (its first page, under the filter in effect) and the course
-    // being looked at. A write made in another tab shows up here without a reload. It is a hint, not data, so the page asks the API.
-    ReceivedSeatMapPing: () => ({
-      model: { ...model, feed: "live" as const },
-      commands: [
-        FetchCourses({ q: model.courses.applied, after: null, append: false, consistentWith: null }),
-        ...(AsyncData.isSuccess(model.lookup) ? [FetchCourse({ courseId: model.lookup.data.courseId, consistentWith: null })] : [])
-      ]
-    }),
-    LostSeatMapFeed: () => ({ model: { ...model, feed: "reconnecting" as const } }),
-
-    ToggledReadWithMarker: () => ({ model: { ...model, readWithMarker: !model.readWithMarker } }),
-
-    ChangedCourseFilter: ({ value }) => ({ model: { ...model, courses: { ...model.courses, filter: value } } }),
-    // Applying a filter starts again from the first page.
-    SubmittedCourseFilter: () => ({
-      model: { ...model, courses: { ...model.courses, applied: model.courses.filter.trim(), result: AsyncData.Loading() } },
-      commands: [FetchCourses({ q: model.courses.filter.trim(), after: null, append: false, consistentWith: null })]
-    }),
-    ClickedMoreCourses: () =>
-      AsyncData.isSuccess(model.courses.result) && model.courses.result.data.next !== null
-        ? { model, commands: [FetchCourses({ q: model.courses.applied, after: model.courses.result.data.next, append: true, consistentWith: null })] }
-        : { model },
-    ClickedCourse: ({ courseId }) => ({
-      model: { ...model, lookupCourseId: courseId, justWrote: null, lookup: AsyncData.Loading() },
-      commands: [FetchCourse({ courseId, consistentWith: null })]
-    }),
-    SucceededFetchCourses: ({ items, next, append }) => ({
-      model: {
-        ...model,
-        courses: {
-          ...model.courses,
-          result: CourseList.Success({
-            data: {
-              items: append && AsyncData.isSuccess(model.courses.result) ? [...model.courses.result.data.items, ...items] : items,
-              next
-            }
-          })
-        }
-      }
-    }),
-    FailedFetchCourses: ({ problem }) => ({ model: { ...model, courses: { ...model.courses, result: CourseList.Failure({ error: problem }) } } }),
-
-    ChangedLookupCourseId: ({ value }) => ({ model: { ...model, lookupCourseId: value } }),
-    SubmittedLookup: () =>
-      isBlank(model.lookupCourseId)
-        ? { model }
-        : {
-            model: { ...model, justWrote: null, lookup: AsyncData.Loading() },
-            commands: [FetchCourse({ courseId: model.lookupCourseId.trim(), consistentWith: null })]
-          },
-    SucceededFetchCourse: ({ course }) => ({ model: { ...model, lookup: Lookup.Success({ data: course }) } }),
-    FailedFetchCourse: ({ problem }) => ({
-      model: {
-        ...model,
-        lookup: Lookup.Failure({
-          error: problem._tag === "CourseNotFound" && problem.courseId === model.justWrote ? { _tag: "NotInSeatMapYet", courseId: problem.courseId } : problem
-        })
-      }
-    }),
-
-    ChangedDefineCourseId: ({ value }) => ({
-      model: { ...model, define: { ...model.define, courseId: FieldValidation.validate(requiredRules)(value) } }
-    }),
-    ChangedDefineCapacity: ({ value }) => ({
-      model: { ...model, define: { ...model.define, capacity: FieldValidation.validate(capacityRules)(value) } }
-    }),
-    SubmittedDefineCourse: () => {
-      const courseId = FieldValidation.validate(requiredRules)(model.define.courseId.value);
-      const capacity = FieldValidation.validate(capacityRules)(model.define.capacity.value);
-      return FieldValidation.isValid(requiredRules)(courseId) && FieldValidation.isValid(capacityRules)(capacity)
-        ? {
-            model: { ...model, define: { courseId, capacity, result: AsyncData.Loading() } },
-            commands: [DefineCourse({ courseId: courseId.value.trim(), capacity: Number(capacity.value) })]
-          }
-        : { model: { ...model, define: { ...model.define, courseId, capacity } } };
-    },
-    SucceededDefineCourse: ({ courseId, capacity, outcome }) => {
-      const read = readBack(model, courseId, outcome);
-      return {
-        model: {
-          ...model,
-          lookupCourseId: read.lookupCourseId,
-          justWrote: read.justWrote,
-          lookup: read.lookup,
-          define: { ...model.define, result: DefineResult.Success({ data: { courseId, capacity, outcome, readBack: read.kind } }) }
-        },
-        commands: read.commands
-      };
-    },
-    FailedDefineCourse: ({ problem }) => ({
-      model: { ...model, define: { ...model.define, result: DefineResult.Failure({ error: problem }) } }
-    }),
-
-    ChangedSubscribeStudentId: ({ value }) => ({
-      model: { ...model, subscribe: { ...model.subscribe, studentId: FieldValidation.validate(requiredRules)(value) } }
-    }),
-    ChangedSubscribeCourseId: ({ value }) => ({
-      model: { ...model, subscribe: { ...model.subscribe, courseId: FieldValidation.validate(requiredRules)(value) } }
-    }),
-    SubmittedSubscribe: () => {
-      const studentId = FieldValidation.validate(requiredRules)(model.subscribe.studentId.value);
-      const courseId = FieldValidation.validate(requiredRules)(model.subscribe.courseId.value);
-      return FieldValidation.isValid(requiredRules)(studentId) && FieldValidation.isValid(requiredRules)(courseId)
-        ? {
-            model: { ...model, subscribe: { studentId, courseId, result: AsyncData.Loading() } },
-            commands: [SubscribeStudent({ studentId: studentId.value.trim(), courseId: courseId.value.trim() })]
-          }
-        : { model: { ...model, subscribe: { ...model.subscribe, studentId, courseId } } };
-    },
-    SucceededSubscribe: ({ studentId, courseId, outcome }) => {
-      const read = readBack(model, courseId, outcome);
-      return {
-        model: {
-          ...model,
-          lookupCourseId: read.lookupCourseId,
-          justWrote: read.justWrote,
-          lookup: read.lookup,
-          subscribe: { ...model.subscribe, result: SubscribeResult.Success({ data: { studentId, courseId, outcome, readBack: read.kind } }) }
-        },
-        commands: read.commands
-      };
-    },
-    FailedSubscribe: ({ problem }) => ({
-      model: { ...model, subscribe: { ...model.subscribe, result: SubscribeResult.Failure({ error: problem }) } }
-    })
-  });
-
-// INIT
-
-const emptyField = FieldValidation.NotValidated({ value: "" });
-
-export const init: Runtime.ApplicationInit<Model, Message> = () => ({
-  commands: [FetchCourses({ q: "", after: null, append: false, consistentWith: null })],
-  model: {
-    feed: "connecting",
-    readWithMarker: true,
-    courses: { filter: "", applied: "", result: AsyncData.Loading() },
-    justWrote: null,
-    lookupCourseId: "",
-    lookup: AsyncData.Idle(),
-    define: { courseId: emptyField, capacity: emptyField, result: AsyncData.Idle() },
-    subscribe: { studentId: emptyField, courseId: emptyField, result: AsyncData.Idle() }
-  }
-});
-
-// SUBSCRIPTIONS
+// THE LIVE FEED: a service, so a test can give the page its own.
 
 // #region subscription
 // One connection for the page's life, kept open by `reconnecting` (backoff after a drop). Pings arriving close together (a burst of writes) are
-// merged into one read.
-export const subscriptions = Subscription.make<Model, Message>()((entry) => ({
-  seatMapFeed: entry(
-    { enabled: Schema.Boolean },
-    {
-      modelToDependencies: () => ({ enabled: true }),
-      dependenciesToStream: ({ enabled }) =>
-        enabled
-          ? reconnecting(seatMapChanges().pipe(Stream.debounce("150 millis")), (): Message => Message.ReceivedSeatMapPing(), (): Message => Message.LostSeatMapFeed()).pipe(
-              Stream.provide(Http.layer)
-            )
-          : Stream.empty
-    }
+// merged into one.
+export class SeatMapFeed extends Context.Service<SeatMapFeed, { readonly changes: Stream.Stream<"moved" | "lost"> }>()("courses/SeatMapFeed") {
+  static readonly layer = Layer.effect(
+    SeatMapFeed,
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return {
+        changes: reconnecting(seatMapChanges().pipe(Stream.debounce("150 millis")), () => "moved" as const, () => "lost" as const).pipe(
+          Stream.provideService(HttpClient.HttpClient, http)
+        )
+      };
+    })
+  );
+}
+
+const seatMapFeed = Subscription.make(
+  "seatMapFeed",
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const feed = yield* SeatMapFeed;
+      return feed.changes.pipe(Stream.map((change) => (change === "moved" ? Message.ReceivedSeatMapPing() : Message.LostSeatMapFeed())));
+    })
   )
-}));
+);
 // #endregion subscription
 
-// VIEW
+// VIEW helpers
 
 // What a refusal says, in the page's words. Each case is a different error the server declared (or the framework raised).
 export const describeProblem = (problem: Problem): string => {
@@ -363,6 +258,10 @@ export const describeProblem = (problem: Problem): string => {
   }
 };
 
+// A "no such course" for the course the page just wrote is about the seat map (it lags behind writes), not about the course.
+export const lookupProblem = (problem: Problem, justWrote: string | null): Problem =>
+  problem._tag === "CourseNotFound" && problem.courseId === justWrote ? { _tag: "NotInSeatMapYet", courseId: problem.courseId } : problem;
+
 // #region read-back-note
 // What the page says about the read it made after a write. With the write's marker the server answered only once the seat map had the write
 // (or refused: see `SeatMapBehind`), so the numbers include it; a repeat ("already subscribed") carries the earlier write's marker, so the same
@@ -390,163 +289,238 @@ export const feedNote = (feed: Model["feed"]): string => {
   }
 };
 
-const resultOf = <A>(result: AsyncData.AsyncData<A, Problem>, h: HtmlBuilder<Message>, success: (data: A) => string) =>
-  AsyncData.match(result, {
-    onIdle: () => h.p([h.Class("muted")], [""]),
-    onLoading: () => h.p([h.Class("muted")], ["Working..."]),
-    onRefreshing: () => h.p([h.Class("muted")], ["Working..."]),
-    onFailure: (problem) => h.p([h.Class("result error"), h.Role("alert")], [describeProblem(problem)]),
-    onStale: ({ data }) => h.p([h.Class("result")], [success(data)]),
-    onSuccess: (data) => h.p([h.Class("result")], [success(data)])
-  });
+export const describeDefined = (c: typeof Defined.Type): string => `Defined course ${c.courseId} with ${c.capacity} seats. ${readBackNote(c.readBack)}`;
+export const describeSubscribed = (s: typeof Subscribed.Type): string =>
+  `${
+    s.outcome.status === "CREATED" ? `${s.studentId} is now subscribed to ${s.courseId}.` : `${s.studentId} was already subscribed to ${s.courseId} (${s.outcome.reason ?? "nothing to do"}).`
+  } ${readBackNote(s.readBack)}`;
 
-const textField = (
-  h: HtmlBuilder<Message>,
-  label: string,
-  field: FieldValidation.Field<string>,
-  onInput: (value: string) => Message
-) =>
-  h.label(
-    [],
-    [
-      label,
-      h.input([h.AriaLabel(label), h.Placeholder(label), h.Value(field.value), h.OnInput(onInput)]),
-      FieldValidation.match(field, {
-        onNotValidated: () => h.span([], []),
-        onValidating: () => h.span([], []),
-        onValid: () => h.span([], []),
-        onInvalid: ({ errors }) => h.span([h.Class("field-error"), h.Role("alert")], [errors.join(" ")])
-      })
-    ]
+export const describeCourse = (course: CourseResponse): string => `${course.courseId}: ${course.seatsLeft} of ${course.capacity} seats left (${course.subscribers} subscribed)`;
+
+// VIEW
+
+type H = Html.H<Message>;
+type Child = View.Content<Message> | string | null;
+type Courses = AsyncResult.AsyncResult<{ readonly items: ReadonlyArray<CourseResponse>; readonly more: Query.More<Problem> }, Problem>;
+type Course = AsyncResult.AsyncResult<CourseResponse, Problem>;
+
+const alert = (h: H, text: string) => h.p.class("result error").attr("role", "alert").children(text);
+
+const writeView = <A>(h: H, result: { readonly _tag: "Idle" } | { readonly _tag: "Working" } | { readonly _tag: "Done"; readonly data: A } | { readonly _tag: "Failed"; readonly problem: Problem }, done: (data: A) => string): Child => {
+  switch (result._tag) {
+    case "Idle":
+      return h.p.class("muted").children("");
+    case "Working":
+      return h.p.class("muted").children("Working...");
+    case "Done":
+      return h.p.class("result").children(done(result.data));
+    case "Failed":
+      return alert(h, describeProblem(result.problem));
+  }
+};
+
+const textField = (h: H, label: string, field: Validation.Field<string>, onInput: (value: string) => Message) =>
+  h.label.children(
+    label,
+    h.input.attrs({ "aria-label": label, placeholder: label }).value(field.value).on("input", ({ value }) => onInput(value)),
+    field._tag === "Invalid" ? h.span.class("field-error").attr("role", "alert").children(field.errors.join(" ")) : null
   );
 
-// The course list: a button per course (it opens the course in the lookup below), and "More" while there is another page.
-const coursesView = (model: Model, h: HtmlBuilder<Message>) =>
-  AsyncData.match(model.courses.result, {
-    onIdle: () => h.p([h.Class("muted")], [""]),
-    onLoading: () => h.p([h.Class("muted")], ["Loading courses..."]),
-    onRefreshing: () => h.p([h.Class("muted")], ["Loading courses..."]),
-    onFailure: (problem) => h.p([h.Class("result error"), h.Role("alert")], [describeProblem(problem)]),
-    onStale: ({ data }) => courseItems(data, h),
-    onSuccess: (data) => courseItems(data, h)
-  });
-
-const courseItems = (shown: typeof CoursesShown.Type, h: HtmlBuilder<Message>) =>
-  shown.items.length === 0
-    ? h.p([h.Class("muted")], ["No courses."])
-    : h.div(
-        [],
-        [
-          h.ul(
-            [h.Class("courses")],
-            shown.items.map((course) =>
-              h.li(
-                [],
-                [h.button([h.Class("link"), h.OnClick(Message.ClickedCourse({ courseId: course.courseId }))], [`${course.courseId}: ${course.seatsLeft} of ${course.capacity} seats left`])]
-              )
+// The course list: a button per course (it opens the course in the lookup below), and "More" while there is another page. A read again keeps the
+// list on screen until the new one arrives.
+const courseItems = (h: H, items: ReadonlyArray<CourseResponse>, more: Query.More<Problem>) =>
+  items.length === 0
+    ? h.p.class("muted").children("No courses.")
+    : h.div.children(
+        h.ul.class("courses").children(
+          items.map((course) =>
+            h.li.key(course.courseId).children(
+              h.button.class("link").on("click", Message.ClickedCourse({ courseId: course.courseId })).children(`${course.courseId}: ${course.seatsLeft} of ${course.capacity} seats left`)
             )
-          ),
-          ...(shown.next === null ? [] : [h.button([h.OnClick(Message.ClickedMoreCourses())], ["More"])])
-        ]
+          )
+        ),
+        more._tag === "End" ? null : h.button.disabled(more._tag === "Loading").on("click", Message.ClickedMoreCourses()).children(more._tag === "Loading" ? "Loading..." : "More"),
+        more._tag === "Failed" ? alert(h, describeProblem(more.error)) : null
       );
 
-export const view = (model: Model, h: HtmlBuilder<Message>): Document => ({
-  title: "Course enrolment",
-  body: h.main(
-    [],
-    [
-      h.h1([], ["Course enrolment"]),
-      h.p([h.Class("muted"), h.AriaLabel("Live updates")], [feedNote(model.feed)]),
+const coursesView = (h: H, courses: Courses) =>
+  AsyncResult.matchWithError(courses, {
+    onInitial: () => h.p.class("muted").children("Loading courses..."),
+    onError: (problem) => alert(h, describeProblem(problem)),
+    onDefect: (defect) => alert(h, `The page failed: ${String(defect)}`),
+    onSuccess: ({ value }) => courseItems(h, value.items, value.more)
+  });
 
-      h.label(
-        [h.Class("wait-toggle")],
-        [
-          h.input([h.Type("checkbox"), h.AriaLabel("Read back with the write's marker"), h.Checked(model.readWithMarker), h.OnClick(Message.ToggledReadWithMarker())]),
-          "Read back with my write's marker (?consistentWith=<marker>); unticked: do not wait (?consistency=eventual)"
-        ]
+const lookupView = (h: H, model: Model, course: Course) =>
+  model.lookup === null
+    ? h.p.class("muted").children("")
+    : AsyncResult.matchWithError(course, {
+        onInitial: () => h.p.class("muted").children("Working..."),
+        onError: (problem) => alert(h, describeProblem(lookupProblem(problem, model.justWrote))),
+        onDefect: (defect) => alert(h, `The page failed: ${String(defect)}`),
+        onSuccess: ({ value }) => h.p.class("result").children(describeCourse(value))
+      });
+
+const page = (h: H, model: Model, courses: Courses, course: Course) => {
+  const define = DefineForm.validate(model.define.form).fields;
+  const subscribe = SubscribeForm.validate(model.subscribe.form).fields;
+  return h.main.children(
+    h.h1.children("Course enrolment"),
+    h.p.class("muted").attr("aria-label", "Live updates").children(feedNote(model.feed)),
+
+    h.label.class("wait-toggle").children(
+      h.input.attrs({ type: "checkbox", "aria-label": "Read back with the write's marker" }).checked(model.readWithMarker).on("change", Message.ToggledReadWithMarker()),
+      "Read back with my write's marker (?consistentWith=<marker>); unticked: do not wait (?consistency=eventual)"
+    ),
+
+    h.section.attr("aria-label", "Courses").children(
+      h.h2.children("Courses"),
+      h.form.attr("aria-label", "Course filter form").on("submit", Message.SubmittedCourseFilter()).children(
+        h.input.attrs({ "aria-label": "Filter courses", placeholder: "Id starts with..." }).value(model.courses.filter).on("input", ({ value }) => Message.ChangedCourseFilter({ value })),
+        h.button.attr("type", "submit").children("Filter")
       ),
+      coursesView(h, courses)
+    ),
 
-      h.section(
-        [h.AriaLabel("Courses")],
-        [
-          h.h2([], ["Courses"]),
-          h.form(
-            [h.OnSubmit(Message.SubmittedCourseFilter()), h.AriaLabel("Course filter form")],
-            [
-              h.input([
-                h.AriaLabel("Filter courses"),
-                h.Placeholder("Id starts with..."),
-                h.Value(model.courses.filter),
-                h.OnInput((value) => Message.ChangedCourseFilter({ value }))
-              ]),
-              h.button([h.Type("submit")], ["Filter"])
-            ]
-          ),
-          coursesView(model, h)
-        ]
+    h.section.attr("aria-label", "Define a course").children(
+      h.h2.children("Define a course"),
+      h.form.attr("aria-label", "Define a course form").on("submit", Message.SubmittedDefineCourse()).children(
+        textField(h, "Course id", define.courseId, (value) => Message.ChangedDefineCourseId({ value })),
+        textField(h, "Capacity", define.capacity, (value) => Message.ChangedDefineCapacity({ value })),
+        h.button.attr("type", "submit").children("Define")
       ),
+      writeView(h, model.define.result, describeDefined)
+    ),
 
-      h.section(
-        [h.AriaLabel("Define a course")],
-        [
-          h.h2([], ["Define a course"]),
-          h.form(
-            [h.OnSubmit(Message.SubmittedDefineCourse()), h.AriaLabel("Define a course form")],
-            [
-              textField(h, "Course id", model.define.courseId, (value) => Message.ChangedDefineCourseId({ value })),
-              textField(h, "Capacity", model.define.capacity, (value) => Message.ChangedDefineCapacity({ value })),
-              h.button([h.Type("submit")], ["Define"])
-            ]
-          ),
-          resultOf(model.define.result, h, (c) => `Defined course ${c.courseId} with ${c.capacity} seats. ${readBackNote(c.readBack)}`.trim())
-        ]
+    h.section.attr("aria-label", "Subscribe a student").children(
+      h.h2.children("Subscribe a student"),
+      h.form.attr("aria-label", "Subscribe form").on("submit", Message.SubmittedSubscribe()).children(
+        textField(h, "Student id", subscribe.studentId, (value) => Message.ChangedSubscribeStudentId({ value })),
+        textField(h, "Course", subscribe.courseId, (value) => Message.ChangedSubscribeCourseId({ value })),
+        h.button.attr("type", "submit").children("Subscribe")
       ),
+      writeView(h, model.subscribe.result, describeSubscribed)
+    ),
 
-      h.section(
-        [h.AriaLabel("Subscribe a student")],
-        [
-          h.h2([], ["Subscribe a student"]),
-          h.form(
-            [h.OnSubmit(Message.SubmittedSubscribe()), h.AriaLabel("Subscribe form")],
-            [
-              textField(h, "Student id", model.subscribe.studentId, (value) => Message.ChangedSubscribeStudentId({ value })),
-              textField(h, "Course", model.subscribe.courseId, (value) => Message.ChangedSubscribeCourseId({ value })),
-              h.button([h.Type("submit")], ["Subscribe"])
-            ]
-          ),
-          resultOf(model.subscribe.result, h, (s) =>
-            `${
-              s.outcome.status === "CREATED"
-                ? `${s.studentId} is now subscribed to ${s.courseId}.`
-                : `${s.studentId} was already subscribed to ${s.courseId} (${s.outcome.reason ?? "nothing to do"}).`
-            } ${readBackNote(s.readBack)}`.trim()
-          )
-        ]
+    h.section.attr("aria-label", "Look a course up").children(
+      h.h2.children("Look a course up"),
+      h.form.attr("aria-label", "Lookup form").on("submit", Message.SubmittedLookup()).children(
+        h.input.attrs({ "aria-label": "Lookup course id", placeholder: "Course id" }).value(model.lookupInput).on("input", ({ value }) => Message.ChangedLookupCourseId({ value })),
+        h.button.attr("type", "submit").children("Look up")
       ),
+      lookupView(h, model, course)
+    )
+  );
+};
 
-      h.section(
-        [h.AriaLabel("Look a course up")],
-        [
-          h.h2([], ["Look a course up"]),
-          h.form(
-            [h.OnSubmit(Message.SubmittedLookup()), h.AriaLabel("Lookup form")],
-            [
-              h.input([
-                h.AriaLabel("Lookup course id"),
-                h.Placeholder("Course id"),
-                h.Value(model.lookupCourseId),
-                h.OnInput((value) => Message.ChangedLookupCourseId({ value }))
-              ]),
-              h.button([h.Type("submit")], ["Look up"])
-            ]
-          ),
-          resultOf(
-            model.lookup,
-            h,
-            (course) => `${course.courseId}: ${course.seatsLeft} of ${course.capacity} seats left (${course.subscribers} subscribed)`
-          )
-        ]
-      )
-    ]
-  )
+// UPDATE helpers
+
+// A new read of the list (under the filter in effect, from its first page) and, if one is on show, of the course: the seat map moved.
+const readAgain = (model: Model, consistency: Consistency): Model => {
+  const read = model.reads + 1;
+  return {
+    ...model,
+    reads: read,
+    courses: { ...model.courses, args: { q: model.courses.args.q, ...consistency, read } },
+    lookup: model.lookup === null ? null : { ...model.lookup, ...consistency, read }
+  };
+};
+
+// Look `courseId` up, as a new read.
+const lookUp = (model: Model, courseId: string, consistency: Consistency): Model => ({
+  ...model,
+  reads: model.reads + 1,
+  lookupInput: courseId,
+  justWrote: null,
+  lookup: { courseId, ...consistency, read: model.reads + 1 }
+});
+
+// After a write, read the course the write was about, and the list: this is "read your own writes". With the checkbox on, the reads carry the
+// write's marker (a repeat carries the earlier write's; `latest` when the answer had none) and the server waits for the seat map; off, they ask
+// not to wait and may be stale. What it returns: the Model reading back, and which read it made.
+const readBack = (model: Model, courseId: string, outcome: CommandOutcome): { readonly model: Model; readonly kind: ReadBack } => {
+  const kind: ReadBack = !model.readWithMarker ? "eventual" : outcome.marker === null ? "latest" : "with_marker";
+  const consistency: Consistency = kind === "eventual" ? { consistentWith: null, eventual: true } : { consistentWith: kind === "latest" ? "latest" : outcome.marker, eventual: false };
+  return { model: { ...readAgain(lookUp(model, courseId, consistency), consistency), justWrote: courseId }, kind };
+};
+
+export const initialModel: Model = {
+  feed: "connecting",
+  readWithMarker: true,
+  reads: 0,
+  courses: { filter: "", args: { q: "", ...plain, read: 0 } },
+  lookupInput: "",
+  lookup: null,
+  justWrote: null,
+  define: { form: DefineForm.init({ courseId: "", capacity: "" }), result: { _tag: "Idle" } },
+  subscribe: { form: SubscribeForm.init({ studentId: "", courseId: "" }), result: { _tag: "Idle" } }
+};
+
+// THE PAGE, with what it needs still open: its two queries, its two Commands and the live feed. `entry.ts` provides them.
+export const CourseEnrolment = Html.component({
+  name: "CourseEnrolment",
+  model: Model,
+  message: Message,
+  queries: {
+    courses: { query: ListCourses, args: ({ model }) => model.courses.args },
+    // A course that is not loaded yet shows "Working...", not the course shown before it.
+    course: { query: GetCourse, args: ({ model }) => model.lookup ?? undefined, dropPrevious: true }
+  }
+}).make({
+  init: () => initialModel,
+  update: {
+    // The seat map moved: read again what the page shows from it. A write made in another tab shows up here without a reload. It is a hint, not
+    // data, so the page asks the API, without a marker (it is not a write of this page's).
+    ReceivedSeatMapPing: ($) => ({ ...readAgain($.model, plain), feed: "live" as const }),
+    LostSeatMapFeed: ($) => $.evolve({ feed: "reconnecting" }),
+
+    ToggledReadWithMarker: ($) => $.evolve({ readWithMarker: (on) => !on }),
+
+    ChangedCourseFilter: ($, { value }) => $.evolve({ courses: (courses) => ({ ...courses, filter: value }) }),
+    // Applying a filter starts again from the first page.
+    SubmittedCourseFilter: ($) => {
+      const read = $.model.reads + 1;
+      return { ...$.model, reads: read, courses: { ...$.model.courses, args: { q: $.model.courses.filter.trim(), ...plain, read } } };
+    },
+    ClickedMoreCourses: ($) => $.loadMore("courses"),
+    ClickedCourse: ($, { courseId }) => lookUp($.model, courseId, plain),
+
+    ChangedLookupCourseId: ($, { value }) => $.evolve({ lookupInput: value }),
+    SubmittedLookup: ($) => (isBlank($.model.lookupInput) ? $.model : lookUp($.model, $.model.lookupInput.trim(), plain)),
+
+    ChangedDefineCourseId: ($, { value }) => $.evolve({ define: (d) => ({ ...d, form: DefineForm.change(d.form, "courseId", value) }) }),
+    ChangedDefineCapacity: ($, { value }) => $.evolve({ define: (d) => ({ ...d, form: DefineForm.change(d.form, "capacity", value) }) }),
+    SubmittedDefineCourse: ($) => {
+      const form = DefineForm.submit($.model.define.form);
+      return Option.match(DefineForm.validate(form).value, {
+        onNone: () => $.evolve({ define: (d) => ({ ...d, form }) }),
+        onSome: ({ courseId, capacity }) =>
+          $.evolve({ define: { form, result: { _tag: "Working" } } }).run(DefineCourse.make({ courseId: courseId.trim(), capacity: Number(capacity.trim()) }))
+      });
+    },
+    SucceededDefineCourse: ($, { courseId, capacity, outcome }) => {
+      const read = readBack($.model, courseId, outcome);
+      return { ...read.model, define: { ...read.model.define, result: { _tag: "Done", data: { courseId, capacity, outcome, readBack: read.kind } } } };
+    },
+    FailedDefineCourse: ($, { problem }) => $.evolve({ define: (d) => ({ ...d, result: { _tag: "Failed", problem } }) }),
+
+    ChangedSubscribeStudentId: ($, { value }) => $.evolve({ subscribe: (s) => ({ ...s, form: SubscribeForm.change(s.form, "studentId", value) }) }),
+    ChangedSubscribeCourseId: ($, { value }) => $.evolve({ subscribe: (s) => ({ ...s, form: SubscribeForm.change(s.form, "courseId", value) }) }),
+    SubmittedSubscribe: ($) => {
+      const form = SubscribeForm.submit($.model.subscribe.form);
+      return Option.match(SubscribeForm.validate(form).value, {
+        onNone: () => $.evolve({ subscribe: (s) => ({ ...s, form }) }),
+        onSome: ({ studentId, courseId }) =>
+          $.evolve({ subscribe: { form, result: { _tag: "Working" } } }).run(SubscribeStudent.make({ studentId: studentId.trim(), courseId: courseId.trim() }))
+      });
+    },
+    SucceededSubscribe: ($, { studentId, courseId, outcome }) => {
+      const read = readBack($.model, courseId, outcome);
+      return { ...read.model, subscribe: { ...read.model.subscribe, result: { _tag: "Done", data: { studentId, courseId, outcome, readBack: read.kind } } } };
+    },
+    FailedSubscribe: ($, { problem }) => $.evolve({ subscribe: (s) => ({ ...s, result: { _tag: "Failed", problem } }) })
+  },
+  subscriptions: () => [seatMapFeed],
+  head: () => [Head.title("Course enrolment")],
+  view: (h, model) => page(h, model, h.queries.courses, h.queries.course)
 });

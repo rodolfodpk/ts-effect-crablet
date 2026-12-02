@@ -14,7 +14,7 @@ In five steps you will:
 2. run it against **Postgres**, add the second rule, and watch two races resolve;
 3. expose it as an **HTTP API** whose **OpenAPI** description is generated from your code;
 4. add a **read model**, and make a read include a write (a **marker**, or the server's default) so a client reads its own write;
-5. put a small **web page** (Foldkit) in front of it and see what a real client has to handle.
+5. put a small **web page** (Effect UI) in front of it and see what a real client has to handle.
 
 Every code block in these pages is a real file in this repository; a test fails if a block drifts from its file
 (`examples/course-enrolment-app/test/tutorial-sync.test.ts`). Reference material, if you want it: the
@@ -37,7 +37,7 @@ bun install
 | [2. Postgres, and the second rule](02-postgres-and-the-second-rule.md) | the same commands on Postgres, a second rule, two races | Docker |
 | [3. An HTTP API](03-an-http-api.md) | a route per command and a generated OpenAPI description | Docker |
 | [4. Read your own writes](04-read-your-own-writes.md) | a read model, and reads that wait for your write | Docker |
-| [5. A page that uses it](05-a-page-that-uses-it.md) | a Foldkit page on the typed client, with live updates | Docker |
+| [5. A page that uses it](05-a-page-that-uses-it.md) | an Effect UI page on the typed client, with live updates | Docker |
 | [Clean up, and where next](where-next.md) | remove the database; what to read after | - |
 
 Each step ends with "You now have...", so you can stop after any of them and still have something that runs. Step 1 needs no Docker; steps 2-5 build on each other

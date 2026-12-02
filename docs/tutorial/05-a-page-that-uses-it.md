@@ -5,8 +5,8 @@
 [← Step 4 - read your own writes](04-read-your-own-writes.md) · [Tutorial index](README.md) · [Clean up, and where next →](where-next.md)
 
 So far the only client was `curl`. A real client has to do three things the tutorial has only described: **send commands**, **understand refusals**, and
-**read its own writes**. This step is a small web page for the same API, written with [Foldkit](https://foldkit.dev) (an Elm-style framework on Effect: a
-Model, Messages, one `update` function, and Commands for side effects). It is not a Foldkit tutorial; it is what a client of this API sees, and it is one more
+**read its own writes**. This step is a small web page for the same API, written with [Effect UI](https://ui.effect.website) (`effect/ui`, part of `effect` since 4.2: a
+Model, Messages, one `update` function, queries for reads and Commands for writes). It is not an Effect UI tutorial; it is what a client of this API sees, and it is one more
 tested example (`examples/course-enrolment-ui`): the course app, unchanged, plus a page.
 
 Restart the server with the seat map held back 400 ms. That is a demo knob (`COURSES_VIEW_DELAY_MS`, off by default): without it the view catches up in
@@ -28,7 +28,8 @@ Things to try:
 1. **Define** a course `math` with capacity `1`, and **subscribe** `ann` to it. Each answer carries the write's `marker`, and the page reads the course back for you with it.
 2. **Subscribe** `bob` to `math`: "Course math is full (1 seats, all taken)". That is `CourseFull` arriving with its `capacity`; the page did not parse a message.
 3. Untick **Read back with my write's marker**, define `physics` and subscribe `cy` to it. The page now asks the server not to wait for the seat map (`?consistency=eventual`):
-   the answer is instant, and the read-back is *stale*: the seats have not moved, or the course is "just written, but the seat map has not caught up". Tick the box again and
+   the answer is instant, and the read-back is *stale*: the seats have not moved, or the course is "just written, but the seat map has not caught up" (for a moment: the
+   live feed below reads it again once the seat map has the write). Tick the box again and
    the same actions give the right numbers: the page sends the marker with the read (`?consistentWith=<marker>`) and the server answers it once the seat map has that write.
 4. Define `math` a second time, or a capacity of `0`, or subscribe a student to four courses. Every refusal is a different problem, shown in its own words.
 
@@ -197,24 +198,34 @@ const problemFromOtherError = (error: OtherErrorsOf<CallError>): Problem => {
 };
 ```
 
-**A Command ends in a Message, never an exception.** It runs one call and turns the answer, success or any refusal, into a Message that `update` matches on:
+**A write is a Command, and it ends in a Message, never an exception.** It runs one call and turns the answer, success or any refusal, into a Message that `update`
+matches on. Reads are queries (`ListCourses`, the course list page by page, and `GetCourse`): the Model holds only *what* to read, their args, and the page shows each
+query's result. Each captures the HTTP client when its Layer is built, so the page's requirements say what it needs:
 
 <!-- file: examples/course-enrolment-ui/src/main.ts#command -->
 ```ts
-export const SubscribeStudent = Command.define("SubscribeStudent", {
+export class SubscribeStudent extends Command.Service<SubscribeStudent>()("courses/SubscribeStudent", {
   args: { studentId: Schema.String, courseId: Schema.String },
-  messages: [Message.SucceededSubscribe, Message.FailedSubscribe],
-  execute: ({ studentId, courseId }) =>
-    subscribeCall(studentId, courseId).pipe(
-      Effect.map((outcome) => Message.SucceededSubscribe({ studentId, courseId, outcome })),
-      Effect.catch((error) => Effect.succeed(Message.FailedSubscribe({ problem: problemFromError(error) }))),
-      Effect.provide(Http.layer)
-    )
-});
+  success: Message
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return ({ studentId, courseId }) =>
+        subscribeCall(studentId, courseId).pipe(
+          Effect.match({
+            onSuccess: (outcome) => Message.SucceededSubscribe({ studentId, courseId, outcome }),
+            onFailure: (error) => Message.FailedSubscribe({ problem: problemFromError(error) })
+          }),
+          Effect.provideService(HttpClient.HttpClient, http)
+        );
+    })
+  );
+}
 ```
 
 **Reading your own write.** A write does not wait for anything: it answers once it has committed, with a `marker`. The page's read-back carries that marker
-(`?consistentWith=<marker>`) unless you untick the box, in which case it asks not to wait (`?consistency=eventual`); the server answers a read that has a marker only once the seat map
+(`?consistentWith=<marker>`: after a write `update` changes the queries' args to carry it, and they read again) unless you untick the box, in which case it asks not to wait (`?consistency=eventual`); the server answers a read that has a marker only once the seat map
 has the write, or refuses it with a `503` if it cannot in time (the page shows that as "the seat map has not caught up with your write yet"); and the page says which read it made:
 
 <!-- file: examples/course-enrolment-ui/src/main.ts#read-back-note -->
@@ -236,29 +247,39 @@ export const readBackNote = (readBack: ReadBack): string => {
 
 ## Testing it
 
-`update` is a pure function, so a *story* (Messages in, Model and Commands out, Commands resolved inline) tests it without a browser or a server, and a *scene* drives the real view like
-a user would. Both run under `bun test`:
+`update` and `view` are pure, so a *story* (Messages and query results in; Model, reads and Commands out) and a *scene* (the real view, driven like a user would) test the
+page without a browser or a server: a query's answer is given with `loaded`, a Command's with `resolve`. Both run under `bun test`:
 
 ```bash
 bun test examples/course-enrolment-ui/test/page.test.ts
 ```
 
-The integration test goes further. A ten-line driver plays Foldkit's runtime against the **real course app on Postgres**: it feeds a Message to the page's own `update`, runs every
-Command it returns (the real derived client, a real `fetch`), feeds the results back, and stops when nothing is left. What it ends with is the Model the page would be showing.
+The integration test goes further. `HtmlPlay` mounts the **real page** on a test host (no DOM) with its real queries and Commands, over a real `fetch`, against the
+**real course app on Postgres**, and plays it as a user would: type into a form, submit, read what the page shows. A read is real I/O that a step does not wait for,
+so each check is retried until it holds.
 
-<!-- file: examples/course-enrolment-ui/test/integration/page-against-server.test.ts#driver -->
+<!-- file: examples/course-enrolment-ui/test/integration/page-against-server.test.ts#play -->
 ```ts
-// Feed `messages` through the page one after another, running every Command to completion in between.
-const drive = async (from: Model, ...messages: ReadonlyArray<Message>): Promise<Model> => {
-  let model = from;
-  const queue: Array<Message> = [...messages];
-  while (queue.length > 0) {
-    const result = update(model, queue.shift()!);
-    model = result.model;
-    for (const command of result.commands ?? []) queue.unshift((await Effect.runPromise(command.effect)) as Message);
-  }
-  return model;
-};
+// The page with its real reads and writes (and, with `feed: "live"`, the real live feed).
+const open = (options: { readonly feed?: "live"; readonly baseUrl?: string } = {}) =>
+  HtmlPlay.make(
+    CourseEnrolment.pipe(
+      Component.provide(
+        Layer.mergeAll(ListCourses.layer, GetCourse.layer, DefineCourse.layer, SubscribeStudent.layer, options.feed === "live" ? SeatMapFeed.layer : quietFeed).pipe(
+          Layer.provide(http(options.baseUrl ?? app.baseUrl))
+        )
+      )
+    ),
+    {}
+  );
+
+// Real I/O happens outside the test host's scheduler: retry a check, 50 ms of real time apart, until it holds (10 s at most by default).
+const realPause = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+const eventually = <A, E, R>(step: Effect.Effect<A, E, R>, tries = 200): Effect.Effect<A, E, R | TestHost.TestHost> =>
+  tries <= 1 ? step : step.pipe(Effect.catchCause(() => realPause.pipe(Effect.andThen(TestHost.settle.pipe(Effect.ignore)), Effect.andThen(eventually(step, tries - 1)))));
+const check = (assertion: () => void) => Effect.try(assertion);
+
+const play = <A, E>(body: Effect.Effect<A, E, TestHost.TestHost | Scope.Scope>) => Effect.runPromise(body.pipe(Effect.scoped, Effect.provide(TestHost.layer())));
 ```
 
 It asserts the interesting cases: a read-back without the marker is stale, one with it is right (and really waits), a read the seat map cannot serve in time is the `503` the page understands, every refusal arrives as the problem the page expects, and an unreachable server is reported as such
@@ -282,13 +303,13 @@ Building a client is the quickest way to find what an API is missing. Each of th
 
 Open the page in two browser tabs. Define a course in one: the other's list gets it without a reload. The write's marker (`?consistentWith`) is for *the tab that wrote*; the
 other tab learns by a **ping**. Each progress step of a view sends a Postgres `NOTIFY` after it commits, the server turns it into a server-sent event on
-`GET /api/views/changes?views=course-seats-view`, and the page's Foldkit *Subscription* turns each event into a Message (`ReceivedSeatMapPing`) that makes
+`GET /api/views/changes?views=course-seats-view`, and the page's *Subscription* (fed by the `SeatMapFeed` service) turns each event into a Message (`ReceivedSeatMapPing`) that makes
 `update` read the list again. The ping carries no data, only "the seat map moved", so the page always asks the API and a missed ping costs nothing: every
-(re)connection starts with one. If the connection drops, the page says so and reconnects with a growing delay (0.5 s, doubling, at most 30 s). The code is the
-`subscriptions` in `main.ts` and `reconnecting` in `api.ts`; `test/integration/page-against-server.test.ts` runs the two-tab case against the real server.
+(re)connection starts with one. If the connection drops, the page says so and reconnects with a growing delay (0.5 s, doubling, at most 30 s). The code is
+`SeatMapFeed` in `main.ts` and `reconnecting` in `api.ts`; `test/integration/page-against-server.test.ts` runs the two-tab case against the real server.
 
 ---
 
-**You now have** a small Foldkit page that sends commands and marker reads through a typed client, and what a real client has to handle (refusals, a stale view, live updates).
+**You now have** a small Effect UI page that sends commands and marker reads through a typed client, and what a real client has to handle (refusals, a stale view, live updates).
 
 [← Step 4 - read your own writes](04-read-your-own-writes.md) · [Tutorial index](README.md) · [Clean up, and where next →](where-next.md)
