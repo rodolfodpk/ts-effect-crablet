@@ -151,4 +151,8 @@ No blocker: phase 2 can start.
 - **Dependencies:** `foldkit` and `@effect/platform-browser` out of `tools/chaos-ui/package.json` (`FetchHttpClient` is in `effect/http`).
 - **Build:** 340 kB (119 kB gzip); no `node:` import (the one match is `effect`'s guarded `getBuiltinModule` lookup).
 - **In Chrome**, against a throwaway stand-in for the lab server (no kind cluster): the page rendered, Kill and Start the run each sent their request and were followed by a read, the views leader change was listed, the run controls switched to Stop / Pause; no console error.
+- **Corrected after a code review:** the query's `refetchInterval` pauses while the tab is hidden or the browser is offline, so a leader change that reverted
+  meanwhile was lost. A tick Subscription is back: it runs `RereadState`, which only invalidates `ReadState`, and does nothing while a read is in flight
+  (an invalidation restarts it, so a read slower than the tick would never finish). `test/polling.test.ts` plays the page hidden and offline with a slow read.
+  The bare page now needs `ReadState | RereadState | Send`.
 - **Found, not changed (it predates the migration):** with the lab server stopped, Vite's proxy answers 500 and the page says the answer "does not match the contract" instead of "not reachable" (`api.ts` decodes any status). Phase 0 saw the same on Foldkit.

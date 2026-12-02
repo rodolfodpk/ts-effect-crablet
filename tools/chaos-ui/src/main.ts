@@ -1,9 +1,9 @@
 // The chaos lab page: who leads each module, the load generator, the pods, a run of chosen faults for N minutes, a check that the data is consistent afterwards, and a way to start from an empty database.
 // It does nothing by itself: every button is a call to the lab server (server/server.ts), which runs kubectl on your computer. `import type` for types: Node strips types but does not drop imports.
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import { AsyncResult } from "effect/reactivity";
-import { Command, Head, Query, UiSchema } from "effect/ui";
+import { Command, Component, Head, Query, Subscription, UiSchema } from "effect/ui";
 import type { View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Problem, problemFromError, sendCall, stateCall } from "./api.ts";
@@ -53,20 +53,19 @@ export const Message = UiSchema.TaggedEnum({
   ClickedVerify: {},
   ClickedClear: {},
   ConfirmedClear: {},
-  CancelledClear: {}
+  CancelledClear: {},
+  Ticked: {}
 });
 export type Message = typeof Message.Type;
 
-// THE SERVER: one read and one write. Each captures the HTTP client when its Layer is built, so the component needs these two services and nothing else.
+// THE SERVER: one read and one write. Each captures the HTTP client when its Layer is built.
 
-// The lab's state, read every two seconds while the page is open, and again after each action.
-export const refreshEvery = "2 seconds";
+// The lab's state, read every two seconds while the page is open (`ticks`, below), and again after each action.
 export class ReadState extends Query.Service<ReadState>()("chaos/ReadState", {
   args: {},
   success: State,
   error: Problem,
-  staleTime: "0 seconds",
-  refetchInterval: () => refreshEvery
+  staleTime: "0 seconds"
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -498,7 +497,17 @@ export const initialModel: Model = {
 
 const send = (path: string, payload: unknown, label: string) => Send.make({ path, body: JSON.stringify(payload), label });
 
-// The page with what it needs still open: `ReadState` and `Send`. `entry.ts` provides them.
+// The tick calls nothing itself: it asks for the query to be read again.
+export class RereadState extends Command.Service<RereadState>()("chaos/RereadState", { invalidates: () => [ReadState] }) {
+  static readonly layer = this.toLayer(() => Effect.succeed(Component.noop));
+}
+
+// A tick of the page's own, not the query's `refetchInterval`: that pauses while the tab is hidden or the browser is offline, and a leader change must be
+// seen while you look at Grafana, or while the laptop has no network (the lab is local).
+export const refreshEvery = "2 seconds";
+const ticks = Subscription.make("ticks", Stream.tick(refreshEvery).pipe(Stream.map(() => Message.Ticked())));
+
+// The page with what it needs still open: `ReadState`, `RereadState` and `Send`. `entry.ts` provides them.
 export const ChaosLab = Html.component({
   name: "ChaosLab",
   model: Model,
@@ -514,6 +523,8 @@ export const ChaosLab = Html.component({
 }).make({
   init: () => initialModel,
   update: {
+    // Reading again would restart a read in flight, so a read slower than the tick would never finish.
+    Ticked: ($) => ($.queries.state.waiting ? $.model : $.run(RereadState.make())),
     SawState: ($, { state }) =>
       $.evolve({
         leaders: state.leaders,
@@ -556,6 +567,7 @@ export const ChaosLab = Html.component({
     CancelledClear: ($) => $.evolve({ confirmingClear: false }),
     ConfirmedClear: ($) => $.evolve({ confirmingClear: false, notice: null }).run(send("/api/reset", { confirm: true }, "Clear the database"))
   },
+  subscriptions: () => [ticks],
   head: () => [Head.title("Chaos lab")],
   view: (h, model) => page(h, model, h.queries.state)
 });

@@ -2,9 +2,10 @@
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { Scope } from "effect";
+import { Component } from "effect/ui";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
-import { ChaosLab, Message, ReadState, Send, ago, clock, describeProblem, diskLevel, disagreements, formatBytes, formatDuration, healthOf, initialModel, leaderChanges, logKind, parseLoad, parseRun } from "../src/main.ts";
+import { ChaosLab, Message, ReadState, RereadState, Send, ago, clock, describeProblem, diskLevel, disagreements, formatBytes, formatDuration, healthOf, initialModel, leaderChanges, logKind, parseLoad, parseRun } from "../src/main.ts";
 import type { State } from "../src/contract.ts";
 
 // A story or a scene is an Effect in a Scope; it fails (and so does the test) when a step does, or when a Command is left unresolved at the end.
@@ -203,6 +204,17 @@ describe("the page over time", () => {
         expect(s.pending[0]?.command.args).toEqual({ path: "/api/reset", body: JSON.stringify({ confirm: true }), label: "Clear the database" });
         s.resolve(Send, Message.SucceededSend({ ok: true, text: "cleared" }));
         expect(s.model.confirmingClear).toBe(false);
+      })
+    ));
+
+  test("each tick reads the state again, with the tab hidden too, but never while a read is in flight", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(ChaosLab, {});
+        s.keepPending("state").subscription("ticks", Message.Ticked()).expectNone();
+        s.loaded("state", state()).subscription("ticks", Message.Ticked()).expectExact(RereadState);
+        expect(s.pending[0]?.command.invalidates).toEqual([ReadState]);
+        s.resolve(RereadState, Component.noop);
       })
     ));
 
