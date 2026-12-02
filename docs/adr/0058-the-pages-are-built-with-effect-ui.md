@@ -29,10 +29,15 @@ The pages are written with Effect UI, in the framework's own idiom:
    - The course page drives its reads by their args instead of invalidating them: after a write the args carry the write's marker (read your own
      writes, [ADR-0015](0015-read-consistency-by-marker.md)), a ping from the live feed asks for a plain read, and a read number makes a repeated
      read a new one.
+   - A read in flight is abandoned when its query's args change, and restarted when it is invalidated. So what reads on its own (a ping, a tick) waits:
+     a tick does nothing while a read is in flight, and a ping that finds one is owed a read after it. A write's read-back is never replaced by a ping's.
+   - What must run while the tab is hidden, or be switched from the Model, is a tick Subscription and not the query's `refetchInterval`, which pauses
+     while hidden or offline and belongs to one cache entry. What identifies a read (a session, a filter) is in its args, so one is never shown as another.
    - A long-lived source (the course page's live feed) is a service read by a Subscription, so a test can give the page a feed of its own.
 2. **The tests use the framework's harness.** Stories drive `update`, scenes drive the real view (`effect/ui/testing`, under `bun test`). The integration
    tests mount the real page on `TestHost` with `HtmlPlay` (no DOM, under `node --test`), with its real queries and Commands over a real
-   `FetchHttpClient`, against the real application on Postgres. They replace the drivers each page kept by hand. Real I/O is outside the test
+   `FetchHttpClient`, against the real application on Postgres. What only shows with a real
+   cache (a slow read, a feed that pings, a refusal kept from before) is played the same way with a fake server, under `bun test`. They replace the drivers each page kept by hand. Real I/O is outside the test
    scheduler, so each check is retried until it holds.
 3. **The kit (`effect/ui/kit`) only where it replaces code we wrote.** The pages are examples of Crablet's API, not of the kit. None uses it today: the
    one candidate, the chaos page's confirm step, stayed a Model flag as small as the kit's dialog would have been.
@@ -43,8 +48,9 @@ The pages are written with Effect UI, in the framework's own idiom:
 - One copy of Effect per page, the same one the server code uses.
 - The pages track Effect's releases: moving `effect` moves them (ADR-0009's pinning applies to `effect/ui` too). An unstable module can change in a minor
   release; a page that breaks is fixed in the same commit that moves the pin.
-- Behaviour a page left to the framework changes with it. A query keeps its last result on screen while it reads again (the course page sets
-  `dropPrevious` on its lookup where an old answer would mislead), and a query's interval refetch replaced the admin page's tick.
+- Behaviour a page left to the framework changes with it. A query keeps its last result on screen while it reads again (the
+  admin page sets `dropPrevious`, and the course page hides its lookup's, where an old answer would mislead), and a focus reads stale queries again (the
+  admin page's event log, which holds many pages, never goes stale).
 - Tutorial step 5 teaches Effect UI's idiom (queries, Commands, a Subscription) to an adopter of Crablet. Its code blocks are taken from the tested files,
   as before.
 - Server rendering, an optional spike under Foldkit ([API follow-ups](../history/plans/api-follow-ups.md), item G), would now use Effect UI's
