@@ -1,6 +1,6 @@
 # processors-admin-ui
 
-A small web page, written with [Foldkit](https://foldkit.dev), for the **processors admin API** ([`@crablet/processors-http`](../../packages/processors-http/README.md), [ADR-0020](../../docs/adr/0020-processors-admin-api.md)):
+A small web page, written with [Effect UI](https://ui.effect.website) (`effect/ui`, in `effect` since 4.2), for the **processors admin API** ([`@crablet/processors-http`](../../packages/processors-http/README.md), [ADR-0020](../../docs/adr/0020-processors-admin-api.md)):
 a table of an application's background processors (views, automations, outbox publishers) with their status, last error, cursor and how much waits for each, and **Pause**, **Resume** and **Reset** buttons;
 and an **Events** tab that browses the event log (`eventsGroup`, [ADR-0050](../../docs/adr/0050-the-event-store-used-directly.md)): filter by types and tags, read on page by page with **More**, and open
 a payload, which the application shows with its personal fields redacted.
@@ -25,9 +25,11 @@ Open the page, type the token, **Connect**. The token is kept in the page's memo
 
 - **Pause** stops a running processor handling events; **Resume** lets it carry on from its cursor.
 - **Reset** (it asks first) clears the error count, sets the status to `ACTIVE` and resumes the processor. It is how a `FAILED` processor is restarted. **It does not move the cursor**, so no event is replayed or skipped, and the text of the last error stays (shown as history).
-- The list refreshes every five seconds while connected, and after each action.
+- The list refreshes every five seconds while connected on the Processors tab (untick the box to stop it), and after each action.
 
 ## Where things are
 
-`src/main.ts` is the Model, Messages, `update` and `view`; `src/api.ts` is the client; `src/entry.ts` starts it. The tests are in `test/`: stories on `update`, scenes on the real `view`, the error mapping, and
-`test/integration/` runs the page's own `update` and commands against the real wallet example on Postgres (Docker), without a browser.
+`src/main.ts` is the page: its two reads (the `ListProcessors` query, the `ListEvents` paged query), its writes (the `ActOnProcessor` Command, which invalidates the list), the Model,
+Messages, `update` and `view`; `src/api.ts` is the client; `src/entry.ts` gives the page its Layers and the browser's HTTP client, and mounts it. The tests are in `test/`: stories on `update` and
+scenes on the real view (`effect/ui/testing`), the error mapping, a type test of what the page needs, and `test/integration/` plays the real page (`HtmlPlay`, no browser) against the real
+wallet example on Postgres (Docker).

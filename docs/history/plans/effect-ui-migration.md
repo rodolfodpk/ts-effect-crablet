@@ -1,6 +1,6 @@
 # Plan: move the three pages from Foldkit 0.x to Effect UI
 
-**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phases 0 (Effect 4.2.0), 1 (the spike) and 2 (`tools/chaos-ui`) done; phase 3 next.
+**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phases 0 (Effect 4.2.0), 1 (the spike), 2 (`tools/chaos-ui`) and 3 (`tools/processors-admin-ui`) done; phase 4 next.
 
 ## Context
 
@@ -84,7 +84,7 @@ First, because it imports nothing from `@crablet/*` and has one test file. `Fetc
 `Command.Service`; the "clear the database" confirmation stays a Model flag (or `AlertDialog`, decision 3). `page.test.ts` rewritten as Stories and Scenes
 with the same cases. Foldkit removed from its `package.json`.
 
-### 3. `tools/processors-admin-ui` (1 day)
+### 3. `tools/processors-admin-ui` (1 day) - DONE, see "Results"
 The processors list and the event pages become queries; auto refresh a refetch interval that pauses during an action; Pause / Resume / Reset Commands that
 invalidate the list. `problems.test.ts` and `api-base-url.test.ts` kept (they test `api.ts`, which barely changes). The integration test per decision 2.
 
@@ -156,3 +156,42 @@ No blocker: phase 2 can start.
   (an invalidation restarts it, so a read slower than the tick would never finish). `test/polling.test.ts` plays the page hidden and offline with a slow read.
   The bare page now needs `ReadState | RereadState | Send`.
 - **Found, not changed (it predates the migration):** with the lab server stopped, Vite's proxy answers 500 and the page says the answer "does not match the contract" instead of "not reachable" (`api.ts` decodes any status). Phase 0 saw the same on Foldkit.
+
+### Phase 3, `tools/processors-admin-ui` (2026-12-02)
+- **Two reads, two writes.**
+  - `ListProcessors` is a query with args `{ token, poll }`; it is off while disconnected.
+  - `ListEvents` is a `Query.InfiniteService`: "More" is `$.loadMore`, and a Search with the same filter is `$.reset`, which reads the list again from its first page. A new filter is a new list.
+  - `ActOnProcessor` (Pause, Resume, Reset) is a `Command.Service` that invalidates the list.
+  - `RereadProcessors` (the Refresh button) has no call of its own, only the invalidation; its success is `Component.noop`.
+  - `AsyncData`, the `processors` / `events` / `loadingMore` fields and the tick Subscription are gone from the Model.
+- **Auto refresh no longer pauses during an action** (the plan said it would). The pause was there so a timed read could not overwrite an action's result. With the cache, the action's invalidation always leaves a read owed after it, so the last read follows the action.
+  - `poll` is `autoRefresh && tab === "processors"`.
+  - Each value of `poll` is its own cache entry, so switching the box or the tab costs one read.
+- **A 401** on either read (or on a next page of the log) reaches `update` through the query entries' `onChange` (`RefusedToken`), and ends the session as before.
+- **One action at a time** stays a Model field (`acting`), as a pure `startAction` over the Model. A helper over `$` would have needed a hand-written type for it.
+- **`R` is pinned** in `test/requirements.types.ts`:
+  - the bare page needs `ListProcessors | ListEvents | ActOnProcessor | RereadProcessors`;
+  - once provided, it needs only `HttpClient`;
+  - all three checks bite.
+- **Unit tests: 24 became 23.**
+  - "A refresh keeps the list on screen" is gone: a query keeps its last Success while it reads again, so that is now the framework's behaviour.
+  - Stories cover the token, the refresh, the actions and the confirmation, and the event log (`loaded`, `loadedMore`, `loadFailed`).
+  - `reset` is checked on the step `update` returns (`.lists`), because a story records it but does not show it.
+  - Disabled queries appear in `queryInfo` with `args: undefined`, so the tests filter them.
+  - Each of four deliberate breaks fails a test: no `invalidates`, no 401 handling, no one-at-a-time guard, no re-read on the same search.
+- **Integration test (decision 2): the hand-written driver is gone.**
+  - `HtmlPlay` plays the real page on `TestHost` against the real wallet app: type the token, click, read the rows.
+  - The HTTP client prepends the app's base URL, so `globalThis.location` is no longer needed.
+  - Each check is retried until it holds (the spike's `eventually`).
+  - The pause test switches auto refresh off first, so the list changes only through the invalidation; without `invalidates` it fails.
+  - "An action on a processor that is not there" has no button to click, so it became a call-level check against the same app (`actCall` → `NotFound` → the page's sentence).
+  - Six tests, as before.
+  - `problems.test.ts` and `api-base-url.test.ts` are unchanged.
+- **Type escapes:** test 18 → 2, src unchanged (1).
+- **Dependencies:** `foldkit` and `@effect/platform-browser` removed.
+- **Build:** 394 kB (137 kB gzip), against 400 kB (135 kB) on Foldkit. No `node:` import.
+- **In Chrome**, against the wallet app on a throwaway Postgres:
+  - connected with a token and listed the 6 processors;
+  - Pause showed its notice and the list re-read itself to "1 paused"; Resume brought it back;
+  - the Events tab; after a wallet was opened out of band, Search with the same filter showed the 4 new events;
+  - no console error.
