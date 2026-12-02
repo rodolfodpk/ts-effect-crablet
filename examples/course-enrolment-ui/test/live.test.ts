@@ -135,6 +135,36 @@ describe("the page, with the feed", () => {
 
 describe("what is on screen while it is read again", () => {
   const lookupSection = HtmlLocator.role("region", { name: "Look a course up" });
+  test("a ping leaves the list's end, or its More button, as it was", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(CourseEnrolment, {});
+        const list = HtmlLocator.role("region", { name: "Courses" });
+        const more = Locator.inside(list, Locator.text("More"));
+        const loading = Locator.inside(list, Locator.text("Loading..."));
+        s.loaded("courses", [{ items: [math], next: null }]);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).expect(loading).toBeAbsent().expect(more).toBeAbsent();
+        s.loaded("courses", [{ items: [math], next: "math" }]).expect(more).toExist();
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).expect(more).toExist().expect(loading).toBeAbsent();
+        s.loaded("courses", [{ items: [math], next: null }]).expect(more).toBeAbsent();
+        // the button's own loading is still said
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).loaded("courses", [{ items: [math], next: "math" }]);
+        s.click(HtmlLocator.role("button", { name: "More" })).expect(loading).toExist().loadedMore("courses", { items: [], next: null });
+      })
+    ));
+
+  test("a filter is another list: a More asked for the one before it is forgotten", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", [{ items: [math], next: "math" }]).subscription("seatMapFeed", Message.ReceivedSeatMapPing()).keepPending("courses");
+        s.send(Message.ClickedMoreCourses());
+        expect(s.model.moreOwed).toBe(true);
+        s.send(Message.SubmittedCourseFilter()).loaded("courses", [{ items: [math], next: "math" }]);
+        expect(s.loadingMore).toEqual([]);
+      })
+    ));
+
   test("a ping keeps the course; a lookup, or a write's read-back of the same course, does not", () =>
     run(
       Effect.gen(function* () {

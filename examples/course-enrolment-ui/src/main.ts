@@ -75,6 +75,10 @@ export const Model = Schema.Struct({
   reads: Schema.Int,
   // The course list: what the user typed into the filter, and what is read (the filter in effect, and how).
   courses: Schema.Struct({ filter: Schema.String, args: ListArgs }),
+  // Whether the list on screen had another page when it was read: while it is read again, "More" stays as it was.
+  hasMore: Schema.Boolean,
+  // "More" was clicked while the list was being read again: its next page is asked for once that has an answer.
+  moreOwed: Schema.Boolean,
   // The course looked up: what the user typed, and what is read (null until something is looked up).
   lookupInput: Schema.String,
   lookup: Schema.NullOr(LookupArgs),
@@ -337,7 +341,7 @@ const textField = (h: H, label: string, field: Validation.Field<string>, onInput
 
 // The course list: a button per course (it opens the course in the lookup below), and "More" while there is another page. A read again keeps the
 // list on screen until the new one arrives.
-const courseItems = (h: H, items: ReadonlyArray<CourseResponse>, more: Query.More<Problem>) =>
+const courseItems = (h: H, items: ReadonlyArray<CourseResponse>, more: "Loading" | "More" | null, problem: Problem | null) =>
   items.length === 0
     ? h.p.class("muted").children("No courses.")
     : h.div.children(
@@ -348,16 +352,20 @@ const courseItems = (h: H, items: ReadonlyArray<CourseResponse>, more: Query.Mor
             )
           )
         ),
-        more._tag === "End" ? null : h.button.disabled(more._tag === "Loading").on("click", Message.ClickedMoreCourses()).children(more._tag === "Loading" ? "Loading..." : "More"),
-        more._tag === "Failed" ? alert(h, describeProblem(more.error)) : null
+        more === null ? null : h.button.disabled(more === "Loading").on("click", Message.ClickedMoreCourses()).children(more === "Loading" ? "Loading..." : "More"),
+        problem === null ? null : alert(h, describeProblem(problem))
       );
 
-const coursesView = (h: H, courses: Courses) =>
+// A list kept on screen while it is read again says its next page is loading, whether or not it has one: what it had before is shown instead.
+const moreShown = (waiting: boolean, more: Query.More<Problem>, model: Model): "Loading" | "More" | null =>
+  waiting ? (model.moreOwed ? "Loading" : model.hasMore ? "More" : null) : more._tag === "End" ? null : more._tag === "Loading" ? "Loading" : "More";
+
+const coursesView = (h: H, courses: Courses, model: Model) =>
   AsyncResult.matchWithError(courses, {
     onInitial: () => h.p.class("muted").children("Loading courses..."),
     onError: (problem) => alert(h, describeProblem(problem)),
     onDefect: (defect) => alert(h, `The page failed: ${String(defect)}`),
-    onSuccess: ({ value }) => courseItems(h, value.items, value.more)
+    onSuccess: ({ value, waiting }) => courseItems(h, value.items, moreShown(waiting, value.more, model), !waiting && value.more._tag === "Failed" ? value.more.error : null)
   });
 
 const lookupView = (h: H, model: Model, course: Course) =>
@@ -389,7 +397,7 @@ const page = (h: H, model: Model, courses: Courses, course: Course) => {
         h.input.attrs({ "aria-label": "Filter courses", placeholder: "Id starts with..." }).value(model.courses.filter).on("input", ({ value }) => Message.ChangedCourseFilter({ value })),
         h.button.attr("type", "submit").children("Filter")
       ),
-      coursesView(h, courses)
+      coursesView(h, courses, model)
     ),
 
     h.section.attr("aria-label", "Define a course").children(
@@ -467,6 +475,8 @@ export const initialModel: Model = {
   readWithMarker: true,
   reads: 0,
   courses: { filter: "", args: { q: "", ...plain, read: 0 } },
+  hasMore: false,
+  moreOwed: false,
   lookupInput: "",
   lookup: null,
   refreshing: false,
@@ -491,7 +501,13 @@ export const CourseEnrolment = Html.component({
     // The seat map moved: read again what the page shows from it. A write made in another tab shows up here without a reload. It is a hint, not
     // data, so the page asks the API, without a marker (it is not a write of this page's).
     ReceivedSeatMapPing: ($) => ({ ...(busy($.queries.courses, $.queries.course) ? { ...$.model, owed: true } : refresh($.model)), feed: "live" as const }),
-    SettledRead: ($) => ($.model.owed && !busy($.queries.courses, $.queries.course) ? refresh($.model) : $.model),
+    SettledRead: ($) => {
+      const { courses, course } = $.queries;
+      const model = AsyncResult.isSuccess(courses) && !courses.waiting ? { ...$.model, hasMore: courses.value.more._tag !== "End" } : $.model;
+      // The page asked for comes before a ping's read (which waits for it).
+      if (model.moreOwed && !courses.waiting) return $.set({ ...model, moreOwed: false }).loadMore("courses");
+      return model.owed && !busy(courses, course) ? refresh(model) : model;
+    },
     LostSeatMapFeed: ($) => $.evolve({ feed: "reconnecting" }),
 
     ToggledReadWithMarker: ($) => $.evolve({ readWithMarker: (on) => !on }),
@@ -500,9 +516,9 @@ export const CourseEnrolment = Html.component({
     // Applying a filter starts again from the first page.
     SubmittedCourseFilter: ($) => {
       const read = $.model.reads + 1;
-      return { ...$.model, reads: read, courses: { ...$.model.courses, args: { q: $.model.courses.filter.trim(), ...plain, read } } };
+      return { ...$.model, reads: read, moreOwed: false, courses: { ...$.model.courses, args: { q: $.model.courses.filter.trim(), ...plain, read } } };
     },
-    ClickedMoreCourses: ($) => $.loadMore("courses"),
+    ClickedMoreCourses: ($) => ($.queries.courses.waiting ? $.evolve({ moreOwed: true }) : $.loadMore("courses")),
     ClickedCourse: ($, { courseId }) => lookUp($.model, courseId, plain),
 
     ChangedLookupCourseId: ($, { value }) => $.evolve({ lookupInput: value }),

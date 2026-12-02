@@ -65,3 +65,40 @@ test("pings faster than the reads: every read finishes, a write's read-back too,
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer()))
   );
 }, 15_000);
+
+test("More clicked while a ping's read of the list is going on loads its page too", () => {
+  const course = (courseId: string) => ({ courseId, capacity: 3, subscribers: 1, seatsLeft: 2 });
+  let pinged = false;
+  let reads = 0;
+  const layer = Layer.mergeAll(
+    ListCourses.toLayer((_args, cursor) =>
+      Effect.gen(function* () {
+        reads++;
+        yield* pause(150);
+        return cursor._tag === "None" ? { items: [course("a")], next: "a" } : { items: [course(`b${reads}`)], next: `b${reads}` };
+      })
+    ),
+    GetCourse.toLayer(() => Effect.succeed(course("a"))),
+    DefineCourse.toLayer(() => Effect.never),
+    SubscribeStudent.toLayer(() => Effect.never),
+    Layer.succeed(
+      SeatMapFeed,
+      SeatMapFeed.of({ changes: Stream.fromEffect(pause(600).pipe(Effect.andThen(Effect.sync(() => ((pinged = true), "moved" as const))))).pipe(Stream.concat(Stream.never)) })
+    )
+  );
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const p = yield* HtmlPlay.make(CourseEnrolment.pipe(Component.provide(layer)), {});
+      const items = () => p.root.all(Locator.inside(HtmlLocator.role("region", { name: "Courses" }), Locator.className("link"))).length;
+      yield* until(() => items() === 1);
+      yield* until(() => pinged && reads === 2);
+      yield* p.click(HtmlLocator.role("button", { name: "More" }));
+      yield* p.expect(Locator.inside(HtmlLocator.role("region", { name: "Courses" }), Locator.text("Loading..."))).toExist();
+      yield* until(() => items() === 2);
+      // one click, one page
+      yield* pause(400);
+      yield* TestHost.settle.pipe(Effect.ignore);
+      expect([items(), reads]).toEqual([2, 3]);
+    }).pipe(Effect.scoped, Effect.provide(TestHost.layer()))
+  );
+}, 15_000);

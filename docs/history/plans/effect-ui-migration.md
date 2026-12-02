@@ -230,6 +230,9 @@ No blocker: phase 2 can start.
   flight too. A ping that finds something being read now sets `owed`, and each query's `onChange` (`SettledRead`) does the one read owed once nothing is
   in flight. `refreshing` (a ping asked for this read) keeps the course on screen. Reads numbered by args are entries of their own, so
   `idleTimeToLive` is 0. The tests had a quiet feed, which could not show this; `test/pings.test.ts` plays the page with a feed faster than its reads.
+- **Found in Chrome, then fixed: "Loading..." flickered under the list at each ping.** A list kept on screen while its args change says its next page is
+  loading, whether or not it has one. The page remembers whether it had one (`hasMore`) and shows that. A "More" clicked meanwhile would have been dropped
+  (nothing is held at the new args yet), so it is remembered (`moreOwed`) and asked for before a ping's read.
 - **Validation:** `Validation.make` with `isEmpty: isBlank`, so whitespace alone is "Required." as before; `mode: "onChange"` shows a field's result once
   it was edited, every field after a tried submit.
 - **`R` is pinned** in `test/requirements.types.ts`: the bare page needs `ListCourses | GetCourse | DefineCourse | SubscribeStudent | SeatMapFeed`; once
