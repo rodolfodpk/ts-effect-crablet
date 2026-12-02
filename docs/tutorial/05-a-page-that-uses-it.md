@@ -304,7 +304,7 @@ Building a client is the quickest way to find what an API is missing. Each of th
 Open the page in two browser tabs. Define a course in one: the other's list gets it without a reload. The write's marker (`?consistentWith`) is for *the tab that wrote*; the
 other tab learns by a **ping**. Each progress step of a view sends a Postgres `NOTIFY` after it commits, the server turns it into a server-sent event on
 `GET /api/views/changes?views=course-seats-view`, and the page's *Subscription* (fed by the `SeatMapFeed` service) turns each event into a Message (`ReceivedSeatMapPing`) that makes
-`update` read the list again. The ping carries no data, only "the seat map moved", so the page always asks the API and a missed ping costs nothing: every
+`update` read the list again (and the course on show); if something is being read, such as a write's read-back, it waits for that first. The ping carries no data, only "the seat map moved", so the page always asks the API and a missed ping costs nothing: every
 (re)connection starts with one. If the connection drops, the page says so and reconnects with a growing delay (0.5 s, doubling, at most 30 s). The code is
 `SeatMapFeed` in `main.ts` and `reconnecting` in `api.ts`; `test/integration/page-against-server.test.ts` runs the two-tab case against the real server.
 

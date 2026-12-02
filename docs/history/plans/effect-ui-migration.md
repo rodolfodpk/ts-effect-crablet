@@ -222,8 +222,14 @@ No blocker: phase 2 can start.
   - a ping now also re-reads a lookup that failed (the old page re-read only one that succeeded), so "not caught up yet" corrects itself once the seat
     map has the write; the tutorial's "things to try" says so;
   - a list read again keeps the old list on screen until the new one arrives (the framework's default), where the old page showed "Loading courses...";
-  - the lookup sets `dropPrevious`, so a lookup of another course shows "Working..." and never the course before it;
+  - a lookup, or a write's read-back, shows "Working..." and never the course before it;
   - "More" reads with the same consistency as the first page (the old page sent none).
+- **Corrected after a code review: a ping waits for what is being read.** Changing a query's args abandons the read in flight, so pings faster than the reads
+  left none to finish, a ping during a write's read-back replaced it with a read without the marker while the page still said "with this write's marker",
+  and (with `dropPrevious`) the course turned to "Working..." at each ping. Invalidating, as the plan had it, would not have helped: it restarts a read in
+  flight too. A ping that finds something being read now sets `owed`, and each query's `onChange` (`SettledRead`) does the one read owed once nothing is
+  in flight. `refreshing` (a ping asked for this read) keeps the course on screen. Reads numbered by args are entries of their own, so
+  `idleTimeToLive` is 0. The tests had a quiet feed, which could not show this; `test/pings.test.ts` plays the page with a feed faster than its reads.
 - **Validation:** `Validation.make` with `isEmpty: isBlank`, so whitespace alone is "Required." as before; `mode: "onChange"` shows a field's result once
   it was edited, every field after a tried submit.
 - **`R` is pinned** in `test/requirements.types.ts`: the bare page needs `ListCourses | GetCourse | DefineCourse | SubscribeStudent | SeatMapFeed`; once

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { Duration, Effect, Stream } from "effect";
 import type { Scope } from "effect";
-import { HtmlScene } from "effect/ui/html/testing";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator, Story } from "effect/ui/testing";
 import { reconnectDelay, reconnecting } from "../src/api.ts";
 import { CourseEnrolment, Message, SubscribeStudent, feedNote } from "../src/main.ts";
@@ -59,6 +59,46 @@ describe("a ping from the feed", () => {
       })
     ));
 
+  test("while something is being read, waits: a write's read-back is not replaced, and the pings become one read after it", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", noCourses)
+          .send(Message.ChangedSubscribeStudentId({ value: "ann" }))
+          .send(Message.ChangedSubscribeCourseId({ value: "math" }))
+          .send(Message.SubmittedSubscribe())
+          .resolve(SubscribeStudent, Message.SucceededSubscribe({ studentId: "ann", courseId: "math", outcome: { status: "CREATED", reason: null, marker: "1:2" } }))
+          .keepPending("course")
+          .keepPending("courses");
+        const readBack = reading(s);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        expect(reading(s)).toEqual(readBack);
+        s.loaded("courses", noCourses);
+        expect(reading(s)).toEqual(readBack);
+        s.loaded("course", math);
+        expect(reading(s)["course"]).toMatchObject({ courseId: "math", consistentWith: null });
+        expect(s.model.owed).toBe(false);
+        const after = reading(s);
+        s.loaded("course", math).loaded("courses", noCourses);
+        expect(reading(s)).toEqual(after);
+      })
+    ));
+
+  test("while More is being read, waits for the page it asked for, then reads again", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", [{ items: [math], next: "math" }]).send(Message.ClickedMoreCourses()).keepPending("courses");
+        const before = reading(s);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        expect(reading(s)).toEqual(before);
+        s.loadedMore("courses", { items: [], next: null });
+        expect(reading(s)).not.toEqual(before);
+        s.loaded("courses", noCourses);
+      })
+    ));
+
   test("losing the feed is shown, and nothing is read", () =>
     run(
       Effect.gen(function* () {
@@ -89,6 +129,26 @@ describe("the page, with the feed", () => {
         s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).loaded("courses", [{ items: [math], next: null }]);
         s.expect(Locator.text("Live: the list updates when anyone's write reaches the seat map.")).toExist();
         s.expect(Locator.text("math: 2 of 3 seats left")).toExist();
+      })
+    ));
+});
+
+describe("what is on screen while it is read again", () => {
+  const lookupSection = HtmlLocator.role("region", { name: "Look a course up" });
+  test("a ping keeps the course; a lookup, or a write's read-back of the same course, does not", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(CourseEnrolment, {});
+        const onShow = Locator.inside(lookupSection, Locator.text("math: 2 of 3 seats left (1 subscribed)"));
+        const working = Locator.inside(lookupSection, Locator.text("Working..."));
+        const lookUp = () => s.type(HtmlLocator.label("Lookup course id"), "math").submit(HtmlLocator.role("form", { name: "Lookup form" }));
+        s.loaded("courses", noCourses);
+        lookUp().loaded("course", math);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).expect(onShow).toExist().loaded("courses", noCourses).loaded("course", math);
+        lookUp().expect(working).toExist().expect(onShow).toBeAbsent().loaded("course", math);
+        s.type(HtmlLocator.label("Student id"), "ann").type(HtmlLocator.label("Course"), "math").submit(HtmlLocator.role("form", { name: "Subscribe form" }));
+        s.resolve(SubscribeStudent, Message.SucceededSubscribe({ studentId: "ann", courseId: "math", outcome: { status: "CREATED", reason: null, marker: "1:2" } }));
+        s.expect(working).toExist().expect(onShow).toBeAbsent().loaded("courses", noCourses).loaded("course", math);
       })
     ));
 });

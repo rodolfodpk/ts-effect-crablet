@@ -78,6 +78,10 @@ export const Model = Schema.Struct({
   // The course looked up: what the user typed, and what is read (null until something is looked up).
   lookupInput: Schema.String,
   lookup: Schema.NullOr(LookupArgs),
+  // The read going on (or the last one) is one a ping asked for: what was on screen stays there until the answer arrives.
+  refreshing: Schema.Boolean,
+  // A ping arrived while something was being read: read again once that has an answer.
+  owed: Schema.Boolean,
   // The course the last write was about, until the user looks something up themselves: a "no such course" for it means
   // "not in the seat map yet", not "does not exist".
   justWrote: Schema.NullOr(Schema.String),
@@ -92,6 +96,8 @@ export const Message = UiSchema.TaggedEnum({
   // From the live-update feed (see `subscriptions`): the seat map moved (also the first thing every connection says), or the connection dropped.
   ReceivedSeatMapPing: {},
   LostSeatMapFeed: {},
+  // A read has an answer.
+  SettledRead: {},
 
   ToggledReadWithMarker: {},
 
@@ -130,7 +136,9 @@ export class ListCourses extends Query.InfiniteService<ListCourses>()("courses/L
   error: Problem,
   cursor: Schema.String,
   next: (last) => Option.fromNullishOr(last.next),
-  staleTime: "0 seconds"
+  staleTime: "0 seconds",
+  // Each read is an entry of its own (its number): the ones before it are not kept.
+  idleTimeToLive: "0 seconds"
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -145,7 +153,8 @@ export class GetCourse extends Query.Service<GetCourse>()("courses/GetCourse", {
   args: LookupArgs.fields,
   success: CourseResponse,
   error: Problem,
-  staleTime: "0 seconds"
+  staleTime: "0 seconds",
+  idleTimeToLive: "0 seconds"
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
@@ -358,7 +367,8 @@ const lookupView = (h: H, model: Model, course: Course) =>
         onInitial: () => h.p.class("muted").children("Working..."),
         onError: (problem) => alert(h, describeProblem(lookupProblem(problem, model.justWrote))),
         onDefect: (defect) => alert(h, `The page failed: ${String(defect)}`),
-        onSuccess: ({ value }) => h.p.class("result").children(describeCourse(value))
+        // While a lookup, or a write's read-back, has no answer, the course shown before it is not its answer.
+        onSuccess: ({ value, waiting }) => (waiting && !model.refreshing ? h.p.class("muted").children("Working...") : h.p.class("result").children(describeCourse(value)))
       });
 
 const page = (h: H, model: Model, courses: Courses, course: Course) => {
@@ -415,6 +425,13 @@ const page = (h: H, model: Model, courses: Courses, course: Course) => {
 
 // UPDATE helpers
 
+// Whether a read has no answer yet. Changing a query's args abandons what it was reading, so a ping waits for it: otherwise reads slower than the pings
+// would never finish, and a write's read-back would be replaced by one without its marker.
+const busy = (courses: Courses, course: Course): boolean => courses.waiting || course.waiting || (AsyncResult.isSuccess(courses) && courses.value.more._tag === "Loading");
+
+// What a ping asks for: the list and the course, read again without a marker (it is not a write of this page's).
+const refresh = (model: Model): Model => ({ ...readAgain(model, plain), refreshing: true, owed: false });
+
 // A new read of the list (under the filter in effect, from its first page) and, if one is on show, of the course: the seat map moved.
 const readAgain = (model: Model, consistency: Consistency): Model => {
   const read = model.reads + 1;
@@ -432,6 +449,7 @@ const lookUp = (model: Model, courseId: string, consistency: Consistency): Model
   reads: model.reads + 1,
   lookupInput: courseId,
   justWrote: null,
+  refreshing: false,
   lookup: { courseId, ...consistency, read: model.reads + 1 }
 });
 
@@ -451,6 +469,8 @@ export const initialModel: Model = {
   courses: { filter: "", args: { q: "", ...plain, read: 0 } },
   lookupInput: "",
   lookup: null,
+  refreshing: false,
+  owed: false,
   justWrote: null,
   define: { form: DefineForm.init({ courseId: "", capacity: "" }), result: { _tag: "Idle" } },
   subscribe: { form: SubscribeForm.init({ studentId: "", courseId: "" }), result: { _tag: "Idle" } }
@@ -462,16 +482,16 @@ export const CourseEnrolment = Html.component({
   model: Model,
   message: Message,
   queries: {
-    courses: { query: ListCourses, args: ({ model }) => model.courses.args },
-    // A course that is not loaded yet shows "Working...", not the course shown before it.
-    course: { query: GetCourse, args: ({ model }) => model.lookup ?? undefined, dropPrevious: true }
+    courses: { query: ListCourses, args: ({ model }) => model.courses.args, onChange: (result) => (result.waiting ? undefined : Message.SettledRead()) },
+    course: { query: GetCourse, args: ({ model }) => model.lookup ?? undefined, onChange: (result) => (result.waiting ? undefined : Message.SettledRead()) }
   }
 }).make({
   init: () => initialModel,
   update: {
     // The seat map moved: read again what the page shows from it. A write made in another tab shows up here without a reload. It is a hint, not
     // data, so the page asks the API, without a marker (it is not a write of this page's).
-    ReceivedSeatMapPing: ($) => ({ ...readAgain($.model, plain), feed: "live" as const }),
+    ReceivedSeatMapPing: ($) => ({ ...(busy($.queries.courses, $.queries.course) ? { ...$.model, owed: true } : refresh($.model)), feed: "live" as const }),
+    SettledRead: ($) => ($.model.owed && !busy($.queries.courses, $.queries.course) ? refresh($.model) : $.model),
     LostSeatMapFeed: ($) => $.evolve({ feed: "reconnecting" }),
 
     ToggledReadWithMarker: ($) => $.evolve({ readWithMarker: (on) => !on }),
