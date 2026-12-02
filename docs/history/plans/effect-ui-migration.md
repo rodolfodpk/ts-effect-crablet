@@ -1,6 +1,6 @@
 # Plan: move the three pages from Foldkit 0.x to Effect UI
 
-**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phase 0 (Effect 4.2.0) in progress.
+**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phase 0 (Effect 4.2.0) and phase 1 (the spike) done; phase 2 next.
 
 ## Context
 
@@ -67,7 +67,7 @@ Branch `chore/effect-4.2.0`: every `effect` / `@effect/*` at 4.2.0, no code chan
 three pages in a browser (each runs Foldkit on its nested Effect 4.1.7) and check they load, read and write. An ADR-0009 addendum records the bump and the
 nested copy. If a page breaks on the two copies, this phase merges with phase 2 for that page.
 
-### 1. Spike (0.5 day, scratch directory, nothing committed)
+### 1. Spike (0.5 day, scratch directory, nothing committed) - DONE, see "Results"
 Answer, and record here:
 - (a) `Story` and `HtmlScene` under `bun:test`; `HtmlPlay` under `node:test` with no DOM (decision 2).
 - (b) The derived `HttpApiClient` (`@crablet/processors-http`, the course API) inside a `Command.Service` and a `Query.Service`, with `FetchHttpClient.layer`
@@ -113,4 +113,30 @@ must pass), with the integration test per decision 2.
 
 ## Results
 
-To be filled in by each phase.
+### Phase 0 (2026-12-02)
+Typecheck clean, 1531 unit and 581 integration tests green on 4.2.0. In a browser, on Foldkit's nested `effect@4.1.7`, nothing broke:
+- the course page defined a course, subscribed a student, read back with the marker, and its list followed over SSE;
+- the admin page listed, paused and resumed a processor against the wallet app;
+- the chaos page rendered (no lab behind it).
+
+No console errors.
+
+### Phase 1, the spike (2026-12-02)
+A cut-down admin page in an untracked `tools/effect-ui-spike`, deleted afterwards. It has the processors list as a query with switchable polling and Pause as a `Command.Service`, both over the client derived from `@crablet/processors-http`.
+
+- **(a) Tests.**
+  - `Story` and `HtmlScene` run under `bun:test` with no vitest: `Effect.runPromise(Effect.scoped(Story.make(...)))`. A Command left unresolved fails the end check, as a negative control.
+  - Each story must give every query a result first (`s.loaded("processors", [...])`, typed by the query's Schema), or the next step throws. That is stricter than Foldkit, and useful.
+  - `HtmlPlay` runs under `node:test` with no DOM.
+- **(a, f) `HtmlPlay` against a real server needs one helper.** A Play's steps settle the test scheduler, but a real `fetch` runs outside it. A step therefore reads the tree before the answer arrives, and `TestClock` makes `Schedule`-based retries instantaneous. Six lines fix it: retry the step with `Effect.catchCause`, wait 50 ms of real time with `setTimeout`, and call `TestHost.settle` before the next try. With it, the Play listed the processors, paused one, and saw the list refetched with the new status (the server log shows list, pause, list). A wrong expected text fails after 5 s. **No `globalThis.location`:** the base URL goes on the HTTP client (`HttpClient.mapRequest(HttpClientRequest.prependUrl(base))`).
+- **(b) `R` is exact, with no cast.**
+  - `Component.Requirements` of the bare component is `ListProcessors | PauseProcessor`. After `Component.provide(layers)` it is `HttpClient`. A type equality pins both, and a wrong one fails to compile.
+  - The fetchers capture `HttpClient` when their Layer is built (`toLayer` + `Effect.provideService`), so `api.ts` is reused unchanged, and its one escape (`import.meta.env`) stays as it is.
+  - `Query.Service` requires `staleTime`. A Command's `invalidates` is a function of its args, not an array.
+- **(c) Polling.** `refetchInterval: (_, { poll }) => poll ? "5 seconds" : undefined` with `poll` taken from the Model in the query's args. In the browser, a processor resumed out of band showed within 5 s. With the box unticked, a pause out of band did not show. Each value of `poll` is its own cache entry, which is harmless here.
+- **(c) SSE, designed and not run.** An `effect/ui` `Subscription` keeps today's `reconnecting(seatMapChanges())` stream and its messages (`ReceivedSeatMapPing`, `LostSeatMapFeed`). On a ping, `update` runs a Command whose `invalidates` names the list and lookup queries. The invalidation half ran in the spike; the SSE half is phase 4's to prove.
+- **(d) Forms, from the guide, not run.** `Validation.make({ field: { required, rules: [[predicate, message]] } })` with its `State` in the Model covers "required" and "capacity a whole number, 1 or more". Phase 4 checks whether `required` treats whitespace as empty, which `isBlank` does today.
+- **(e) The build.** 373 kB (130 kB gzip) for the spike, against 400 kB (135 kB gzip) for today's whole admin page, which also has the events tab. No `node:` module in the bundle.
+- **`BrowserHost.mount`** worked in Chrome against the wallet app through the Vite proxy.
+
+No blocker: phase 2 can start.
