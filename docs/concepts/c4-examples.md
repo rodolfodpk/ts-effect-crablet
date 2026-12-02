@@ -41,7 +41,7 @@ C4Container
   System_Ext(tools, "Other API clients", "curl, OpenAPI clients")
 
   System_Boundary(sys, "Course enrolment") {
-    Container(page, "Web page", "Foldkit, TypeScript, Vite", "course-enrolment-ui. Sends commands and marker reads through a typed client")
+    Container(page, "Web page", "Effect UI, TypeScript, Vite", "course-enrolment-ui. Sends commands and marker reads through a typed client")
     Container(api, "API server", "Node, Effect HttpApi, port 8080", "course-enrolment-app. Commands, reads, live-update feed, OpenAPI, and the views and deadlines processors in the same process")
     ContainerDb(db, "PostgreSQL 18", "docker compose", "The event log, the framework tables (crablet_deadlines among them), course_seats_view and course_enrolments_view")
   }
@@ -58,7 +58,7 @@ C4Container
 C4Component
   title Course enrolment: components of the API server
 
-  Container(page, "Web page", "Foldkit")
+  Container(page, "Web page", "Effect UI")
   ContainerDb(db, "PostgreSQL", "event log, crablet_deadlines, the view tables")
 
   Container_Boundary(api, "API server (course-enrolment-app)") {
@@ -213,9 +213,9 @@ C4Container
   Person(user, "You")
 
   System_Boundary(laptop, "Your computer") {
-    Container(chaosui, "Chaos page", "Foldkit, port 5175", "Leaders, pods, faults for N minutes, the load, a consistency check, a reset")
+    Container(chaosui, "Chaos page", "Effect UI, port 5175", "Leaders, pods, faults for N minutes, the load, a consistency check, a reset")
     Container(chaossrv, "Lab server", "Node, 127.0.0.1:5174", "Runs kubectl, reads Postgres, steers the load generator, marks Grafana")
-    Container(procui, "Processors page", "Foldkit, port 5173", "Status of each processor; pause, resume, reset")
+    Container(procui, "Processors page", "Effect UI, port 5173", "Status of each processor; pause, resume, reset")
   }
 
   System_Boundary(cluster, "kind cluster crablet-lab, three nodes") {

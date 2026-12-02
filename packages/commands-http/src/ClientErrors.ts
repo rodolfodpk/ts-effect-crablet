@@ -1,4 +1,4 @@
-// Reading what a typed client fails with. A client derived from the API (`HttpApiClient.make(makeCourseApi())`, as a Foldkit page builds one) fails a command with a
+// Reading what a typed client fails with. A client derived from the API (`HttpApiClient.make(makeCourseApi())`, as the course page builds one) fails a command with a
 // union: the domain errors that command declares, each as its problem body (told apart by `errorType`, with exactly the `fields` that error declares), beside the
 // framework's problems (a 400, a 409, a 500), a transport error and a `SchemaError`. This module narrows that union by the domain error, and nothing else.
 //

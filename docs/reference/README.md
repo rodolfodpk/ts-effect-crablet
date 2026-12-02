@@ -82,9 +82,9 @@ Reading the log in the background.
 | Package | What it is |
 |---|---|
 | [`examples/course-enrolment-app`](../../examples/course-enrolment-app/README.md) | The [tutorial](../tutorial/README.md)'s small service: two rules decided together, Postgres, HTTP + OpenAPI, views (two started, a third declared and tested), deadlines, reads that wait for a write's marker |
-| [`examples/course-enrolment-ui`](../../examples/course-enrolment-ui/README.md) | A Foldkit page for that API: a typed client, marker reads, live updates ([tutorial step 5](../tutorial/05-a-page-that-uses-it.md)) |
-| [`tools/processors-admin-ui`](../../tools/processors-admin-ui/README.md) | A generic Foldkit page for the processors admin API: a table of processors with Pause, Resume and Reset (with a confirmation), and an Events tab that browses the log; works against any application that mounts the API |
-| [`tools/chaos-ui`](../../tools/chaos-ui/README.md) | A Foldkit page and a local server for the kind lab: who leads each module, the load generator, the pods, faults chosen to run for N minutes, a consistency check of the data, and a reset ([the guide](../guides/operate/run-the-kind-lab.md)) |
+| [`examples/course-enrolment-ui`](../../examples/course-enrolment-ui/README.md) | An Effect UI page for that API: a typed client, marker reads, live updates ([tutorial step 5](../tutorial/05-a-page-that-uses-it.md)) |
+| [`tools/processors-admin-ui`](../../tools/processors-admin-ui/README.md) | A generic Effect UI page for the processors admin API: a table of processors with Pause, Resume and Reset (with a confirmation), and an Events tab that browses the log; works against any application that mounts the API |
+| [`tools/chaos-ui`](../../tools/chaos-ui/README.md) | An Effect UI page and a local server for the kind lab: who leads each module, the load generator, the pods, faults chosen to run for N minutes, a consistency check of the data, and a reset ([the guide](../guides/operate/run-the-kind-lab.md)) |
 | [`examples/quickstart`](../../examples/quickstart/README.md) | The [README example](../../README.md) as a script that runs with no database |
 | [`examples/wallet-example-app`](../../examples/wallet-example-app/README.md) | End-to-end example: wallet commands, views, an automation, an outbox, and HTTP composed together |
 

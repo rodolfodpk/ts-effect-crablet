@@ -26,7 +26,7 @@ The same API is read in two ways, and each gets different guarantees.
 
 | | A TypeScript client of your own product | Any other client |
 |---|---|---|
-| Examples | a Foldkit page, a service of the same deployment | curl, another language, another team, another product |
+| Examples | an Effect UI page, a service of the same deployment | curl, another language, another team, another product |
 | Contract comes from | the API definition (`makeCourseApi()`), imported, with `HttpApiClient.make` | `GET /openapi.json` |
 | What it gets | the payload and the errors **per command, at compile time**; the request checked against the schema before it is sent; the failure union narrowed by domain error (`matchDomainProblem`, `@crablet/commands-http/ClientErrors`) | each command's input as JSON Schema; every failure as `application/problem+json` with `errorType` and `fields`; the statuses below |
 | What guards it here | `packages/commands-http/test/contract-api.types.ts` (the type of each command), the browser-safety tests (the bundle reaches no server code) | the checked-in descriptions in `docs/api/`, compared byte for byte by a unit test (a change shows up as a diff); `scripts/openapi-breaking.ts`, run by CI, reports the **breaking** ones against the base branch; `inputJsonSchemaProblems` |

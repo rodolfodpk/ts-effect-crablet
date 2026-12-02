@@ -102,7 +102,7 @@ The OpenAPI document is checked in ([`docs/api/`](../../api)) and a unit test fa
 
 There are two kinds of client, and they are not promised the same things ([the comparison](../../reference/http.md#two-kinds-of-client)):
 
-- **A TypeScript client of your own product** (a Foldkit page, a service in the same deployment) derives its client from the API definition, with `HttpApiClient.make(makeCourseApi())`
+- **A TypeScript client of your own product** (an Effect UI page, a service in the same deployment) derives its client from the API definition, with `HttpApiClient.make(makeCourseApi())`
   and no codegen. A command is then typed per command: a misspelt payload field does not compile, and the call fails with exactly the problems that command declares. Read them with
   `matchDomainProblem` from `@crablet/commands-http/ClientErrors` (it imports nothing, so a page can bundle it): one handler per declared error, so a command that gains a declared
   error stops the page compiling until it is handled. [Tutorial step 5](../../tutorial/05-a-page-that-uses-it.md) builds one.

@@ -16,7 +16,7 @@ bun install
 ## Run the checks
 
 ```bash
-bun run typecheck          # tsc --noEmit across the workspace, and the two Foldkit pages
+bun run typecheck          # tsc --noEmit across the workspace, and the three pages
 bun run test:unit          # fast, no database, runs under Bun
 bun run test:unit:coverage # the same with an lcov report at coverage/lcov.info
 bun run test:integration   # real Postgres through Testcontainers (Docker), runs under Node

@@ -29,7 +29,7 @@ not on npm ([ADR-0013](docs/adr/0013-api-evolution-additive-vs-breaking.md)).
 | Retention: deleting or archiving old events | No usage that needs it yet; storage is made visible instead | [ADR-0019](docs/adr/0019-storage-visibility-and-the-tag-table.md) |
 | Erasing personal data (crypto-shredding) | Planned; fields are already marked with `personal(...)`, so encryption can follow the same declaration | [events over time](docs/concepts/events-over-time.md#personal-data) |
 | Rules for evolving the OpenAPI description | Deferred until there is an external consumer | [API follow-ups](docs/history/plans/api-follow-ups.md) (item B) |
-| Server rendering of the Foldkit pages | An optional spike, not started | [API follow-ups](docs/history/plans/api-follow-ups.md) (item G) |
+| Server rendering of the pages | An optional spike, not started; it would use Effect UI's `HtmlServer` and `HtmlHydrate` ([ADR-0058](docs/adr/0058-the-pages-are-built-with-effect-ui.md)) | [API follow-ups](docs/history/plans/api-follow-ups.md) (item G) |
 | Tested against RDS Proxy and a managed database | Not done; the pooler path was tested on PgBouncer in Docker | [ADR-0024](docs/adr/0024-session-connections-for-leader-and-listen.md) |
 
 ## Before a 1.0
