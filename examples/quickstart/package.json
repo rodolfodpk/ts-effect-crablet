@@ -7,7 +7,7 @@
     "start": "node src/quickstart.ts"
   },
   "dependencies": {
-    "effect": "4.1.4",
+    "effect": "4.2.0",
     "@crablet/commands": "workspace:*"
   },
   "crablet": { "typeEscapes": { "src": 0, "test": 0 } }

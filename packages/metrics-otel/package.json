@@ -18,7 +18,7 @@
     "./StorageMetrics": "./src/StorageMetrics.ts"
   },
   "dependencies": {
-    "effect": "4.1.4"
+    "effect": "4.2.0"
   },
   "crablet": { "coverage": { "lines": 100 }, "typeEscapes": { "src": 0, "test": 0 } }
 }

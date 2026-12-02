@@ -21,10 +21,10 @@
     "./testing/EventFixtures": "./src/testing/EventFixtures.ts"
   },
   "dependencies": {
-    "effect": "4.1.4",
+    "effect": "4.2.0",
     "@crablet/eventstore": "workspace:*",
     "@crablet/metrics-otel": "workspace:*",
-    "@effect/sql-pg": "4.1.4"
+    "@effect/sql-pg": "4.2.0"
   },
   "devDependencies": {
     "@crablet/test-support": "workspace:*",
