@@ -2,7 +2,7 @@
 //
 // Everything about the wire format comes from @crablet/processors-http (the same `adminApi` a server mounts): the routes, the response Schemas and the problems. The derived client
 // is typed by it, so this file keeps no copy of any of it, and it knows nothing about any application: the page works against anything that mounts the group.
-// It imports no foldkit, so tests and the end-to-end check can use it.
+// It knows nothing of the page (`effect/ui`): main.ts wraps these calls in its queries and Commands.
 import { Effect, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";

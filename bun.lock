@@ -311,9 +311,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@crablet/processors-http": "workspace:*",
-        "@effect/platform-browser": "4.2.0",
         "effect": "4.2.0",
-        "foldkit": "0.170.0",
       },
       "devDependencies": {
         "@crablet/commands": "workspace:*",
