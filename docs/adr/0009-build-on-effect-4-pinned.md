@@ -127,6 +127,7 @@ behaviour. 4.2.0 ships Effect UI (`effect/ui`), the successor of Foldkit.
 
 - **Foldkit stays at 0.170.0, on a copy of Effect of its own.** Foldkit (0.171.1 the latest) peers `effect ~4.1.0`, so bun installs a nested
   `effect@4.1.7` and `@effect/platform-browser@4.1.7` for it: each of the three pages runs two copies of Effect until it moves to Effect UI
-  ([plan](../history/plans/effect-ui-migration.md)).
+  ([plan](../history/plans/effect-ui-migration.md)). **Done the same day:** the three pages are on Effect UI and the nested copy is gone
+  ([ADR-0058](0058-the-pages-are-built-with-effect-ui.md)).
 
 Typecheck clean, 1531 unit and 581 integration tests green; both OpenAPI documents unchanged.

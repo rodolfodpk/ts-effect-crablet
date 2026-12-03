@@ -1,4 +1,4 @@
-// `ClientErrors.ts` is imported by pages that are bundled for a browser (a Foldkit page reading what a typed client failed with), and CI never builds a UI. It
+// `ClientErrors.ts` is imported by pages that are bundled for a browser (a page reading what a typed client failed with), and CI never builds a UI. It
 // imports nothing, so the bundle reaches this file and no other: no Node module, no driver, nothing of the server.
 import { describe, expect, test } from "bun:test";
 import path from "node:path";

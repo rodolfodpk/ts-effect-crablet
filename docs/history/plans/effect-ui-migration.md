@@ -1,6 +1,6 @@
 # Plan: move the three pages from Foldkit 0.x to Effect UI
 
-**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phases 0 (Effect 4.2.0), 1 (the spike), 2 (`tools/chaos-ui`), 3 (`tools/processors-admin-ui`) and 4 (`examples/course-enrolment-ui`, tutorial step 5) done; phase 5 next.
+**Status:** done (2026-12-02): the four decisions below were taken as recommended, and every phase is done. The decision is recorded in [ADR-0058](../../adr/0058-the-pages-are-built-with-effect-ui.md).
 
 ## Context
 
@@ -94,7 +94,7 @@ define and subscribe `Command.Service`s; the marker read after a write and the "
 point of the page); `Validation` for the forms. Then `docs/tutorial/05-a-page-that-uses-it.md` rewritten on the new code (its tested blocks and the sync test
 must pass), with the integration test per decision 2.
 
-### 5. Close (0.25 day)
+### 5. Close (0.25 day) - DONE, see "Results"
 - `foldkit` gone from every `package.json` and from `bun.lock`; no nested `effect` left (`grep '"foldkit/' bun.lock` is empty).
 - Docs that name Foldkit: `docs/tutorial/README.md`, `docs/concepts/c4-examples.md` (three containers), `docs/reference/README.md`, `docs/reference/http.md`,
   `docs/guides/build/expose-a-command-over-http.md`, `CONTRIBUTING.md`, the comments in `packages/commands-http/src/ClientErrors.ts` and its browser-safe test,
@@ -255,4 +255,15 @@ No blocker: phase 2 can start.
   - a second tab got `art` in its list without a reload;
   - spaces only: "Required." under both fields;
   - no console error from the page.
+
+### Phase 5, close (2026-12-02)
+- **No Foldkit left:** no `package.json` names `foldkit` or `@effect/platform-browser`, and `bun.lock` has neither (phase 4 removed the last of them).
+- **Docs:** `docs/concepts/c4-examples.md` (the three containers), `docs/reference/README.md`, `docs/reference/http.md`,
+  `docs/guides/build/expose-a-command-over-http.md`, `CONTRIBUTING.md` (the typecheck covers three pages, not two) and the comments in
+  `packages/commands-http/src/ClientErrors.ts` and its browser-safe test name Effect UI or no framework. The tutorial and the three READMEs changed with
+  their pages. ADRs 0011, 0013 and 0020 keep their text; 0009's 4.2.0 addendum says the nested copy is gone.
+- **ROADMAP:** "Server rendering of the pages", still an optional spike, now with Effect UI's `HtmlServer` and `HtmlHydrate`; item G of the API follow-ups
+  plan has an update saying the same.
+- **ADR-0058**, "The pages are built with Effect UI": why, the unstable API accepted, decisions 1 to 3, and Validation for the forms. The kit is used
+  nowhere: the one candidate (the chaos page's confirm step) stayed a Model flag.
 
