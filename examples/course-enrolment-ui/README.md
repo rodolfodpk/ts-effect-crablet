@@ -20,7 +20,7 @@ Where it sits among the containers: [C4 models](../../docs/concepts/c4-examples.
 
 ## Where things are
 
-`src/main.ts` is the page: its two reads (the `ListCourses` paged query and the `GetCourse` query), its writes (the `DefineCourse` and `SubscribeStudent` Commands), the live
+`src/main.ts` is the page: its two reads (the `ListCourses` paged query and the `GetCourse` query), its writes (the `DefineCourse` and `SubscribeStudent` Commands; `RereadCourses` is a ping asking for the list again), the live
 feed (`SeatMapFeed`, a Subscription), the Model, Messages, `update` and `view`; `src/api.ts` is the client; `src/entry.ts` gives the page its Layers and the browser's HTTP
 client, and mounts it. The tests are in `test/`: stories on `update` and scenes on the real view (`effect/ui/testing`), the error mapping, the reconnecting feed, a type test
 of what the page needs, and `test/integration/` plays the real page (`HtmlPlay`, no browser) against the real course app on Postgres (Docker).

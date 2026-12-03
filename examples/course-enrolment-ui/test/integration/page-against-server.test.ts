@@ -18,7 +18,7 @@ import { startTestDb, type TestDb } from "@crablet/test-support";
 import { startCourseAppForTest, type RunningCourseApp } from "../../../course-enrolment-app/test/support/startCourseAppForTest.ts";
 import { applyAppMigrations } from "../../../course-enrolment-app/test/support/applyAppMigrations.ts";
 import { Client } from "pg";
-import { CourseEnrolment, DefineCourse, GetCourse, ListCourses, SeatMapFeed, SubscribeStudent, describeCourse, describeProblem, readBackNote } from "../../src/main.ts";
+import { CourseEnrolment, DefineCourse, GetCourse, ListCourses, RereadCourses, SeatMapFeed, SubscribeStudent, describeCourse, describeProblem, readBackNote } from "../../src/main.ts";
 import { defineCourseCall, problemFromError } from "../../src/api.ts";
 
 const DELAY_MS = 300;
@@ -53,7 +53,7 @@ const open = (options: { readonly feed?: "live"; readonly baseUrl?: string } = {
   HtmlPlay.make(
     CourseEnrolment.pipe(
       Component.provide(
-        Layer.mergeAll(ListCourses.layer, GetCourse.layer, DefineCourse.layer, SubscribeStudent.layer, options.feed === "live" ? SeatMapFeed.layer : quietFeed).pipe(
+        Layer.mergeAll(ListCourses.layer, GetCourse.layer, DefineCourse.layer, SubscribeStudent.layer, RereadCourses.layer, options.feed === "live" ? SeatMapFeed.layer : quietFeed).pipe(
           Layer.provide(http(options.baseUrl ?? app.baseUrl))
         )
       )

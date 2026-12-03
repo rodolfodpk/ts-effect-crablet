@@ -26,9 +26,10 @@ The pages are written with Effect UI, in the framework's own idiom:
    changes what a read shows names that query in `invalidates`. Each query and Command captures the HTTP client when its Layer is built, so a page's
    requirements (`R`) list exactly its queries, its Commands and its services, and `entry.ts` provides them and the browser's HTTP client. A type test
    per page pins that.
-   - The course page drives its reads by their args instead of invalidating them: after a write the args carry the write's marker (read your own
+   - The course page drives its reads by their args: after a write the args carry the write's marker (read your own
      writes, [ADR-0015](0015-read-consistency-by-marker.md)), a ping from the live feed asks for a plain read, and a read number makes a repeated
-     read a new one.
+     read a new one. Its list is the exception: new args are a new list, held from its first page, so a ping invalidates a list that is already read
+     plainly (Effect UI reads again as many pages as it holds, one request each) and changes the args only of one that is a write's read-back.
    - A read in flight is abandoned when its query's args change, and restarted when it is invalidated. So what reads on its own (a ping, a tick) waits:
      a tick does nothing while a read is in flight, and a ping that finds one is owed a read after it. A write's read-back is never replaced by a ping's.
    - What must run while the tab is hidden, or be switched from the Model, is a tick Subscription and not the query's `refetchInterval`, which pauses

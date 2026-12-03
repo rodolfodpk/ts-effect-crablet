@@ -1,11 +1,11 @@
 // The page played on TestHost, with a real query cache, a slow fake server and a feed that keeps saying the seat map moved: what the stories cannot show,
 // because they do not run the cache (changing a query's args abandons what it was reading).
 import { expect, test } from "bun:test";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Layer, Option, Queue, Stream } from "effect";
 import { Component } from "effect/ui";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
 import { Locator, TestHost } from "effect/ui/testing";
-import { CourseEnrolment, DefineCourse, GetCourse, ListCourses, Message, SeatMapFeed, SubscribeStudent } from "../src/main.ts";
+import { CourseEnrolment, DefineCourse, GetCourse, ListCourses, Message, RereadCourses, SeatMapFeed, SubscribeStudent } from "../src/main.ts";
 
 const pause = (ms: number) => Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 // Real I/O, so real time: look every 10 ms until it holds.
@@ -32,6 +32,7 @@ test("pings faster than the reads: every read finishes, a write's read-back too,
   const outcome = { status: "CREATED", reason: null, marker: "1:2" } as const;
   const layer = Layer.mergeAll(
     ListCourses.toLayer(() => slow("list", { items: [math], next: null })),
+    RereadCourses.layer,
     GetCourse.toLayer(({ consistentWith }) => slow(`course ${consistentWith ?? "plain"}`, math)),
     DefineCourse.toLayer(({ courseId, capacity }) => Effect.succeed(Message.SucceededDefineCourse({ courseId, capacity, outcome }))),
     SubscribeStudent.toLayer(({ studentId, courseId }) => Effect.succeed(Message.SucceededSubscribe({ studentId, courseId, outcome }))),
@@ -78,6 +79,7 @@ test("More clicked while a ping's read of the list is going on loads its page to
         return cursor._tag === "None" ? { items: [course("a")], next: "a" } : { items: [course(`b${reads}`)], next: `b${reads}` };
       })
     ),
+    RereadCourses.layer,
     GetCourse.toLayer(() => Effect.succeed(course("a"))),
     DefineCourse.toLayer(() => Effect.never),
     SubscribeStudent.toLayer(() => Effect.never),
@@ -99,6 +101,89 @@ test("More clicked while a ping's read of the list is going on loads its page to
       yield* pause(400);
       yield* TestHost.settle.pipe(Effect.ignore);
       expect([items(), reads]).toEqual([2, 3]);
+    }).pipe(Effect.scoped, Effect.provide(TestHost.layer()))
+  );
+}, 15_000);
+
+test("a ping reads again every page on screen, and keeps them there; after a write it reads the list without the write's marker", () => {
+  const course = (courseId: string, seatsLeft: number) => ({ courseId, capacity: 9, subscribers: 9 - seatsLeft, seatsLeft });
+  const reads = new Array<string>();
+  let seatsLeft = 9;
+  let ping = () => {};
+  const changes = Stream.callback<"moved">((queue) =>
+    Effect.sync(() => {
+      ping = () => {
+        Queue.offerUnsafe(queue, "moved");
+      };
+    })
+  );
+  const outcome = { status: "CREATED", reason: null, marker: "1:2" } as const;
+  const layer = Layer.mergeAll(
+    ListCourses.toLayer(({ consistentWith }, cursor) =>
+      Effect.gen(function* () {
+        const after = Option.getOrElse(cursor, () => "start");
+        reads.push(`${after} ${consistentWith ?? "plain"}`);
+        yield* pause(30);
+        return after === "start" ? { items: [course("a", seatsLeft)], next: "a" } : after === "a" ? { items: [course("b", seatsLeft)], next: "b" } : { items: [course("c", seatsLeft)], next: null };
+      })
+    ),
+    RereadCourses.layer,
+    GetCourse.toLayer(() => Effect.succeed(course("a", seatsLeft))),
+    DefineCourse.toLayer(() => Effect.never),
+    SubscribeStudent.toLayer(({ studentId, courseId }) => Effect.succeed(Message.SucceededSubscribe({ studentId, courseId, outcome }))),
+    Layer.succeed(SeatMapFeed, SeatMapFeed.of({ changes }))
+  );
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const p = yield* HtmlPlay.make(CourseEnrolment.pipe(Component.provide(layer)), {});
+      const items = () => p.root.all(Locator.inside(HtmlLocator.role("region", { name: "Courses" }), Locator.className("link"))).map((node) => Locator.textOf(node)).join();
+      const shown = (...ids: ReadonlyArray<string>) => ids.map((id) => `${id}: ${seatsLeft} of 9 seats left`).join();
+      const more = HtmlLocator.role("button", { name: "More" });
+      yield* until(() => items() === shown("a"));
+      yield* p.click(more);
+      yield* until(() => items() === shown("a", "b"));
+
+      const before = items();
+      reads.length = 0;
+      seatsLeft = 8;
+      const seen = new Set<string>();
+      ping();
+      yield* until(() => {
+        seen.add(items());
+        return items() === shown("a", "b");
+      });
+      expect([...seen]).toEqual([before, shown("a", "b")]); // never fewer pages
+      expect(reads).toEqual(["start plain", "a plain"]);
+
+      // More reads on from there, also when it is clicked during a ping's read
+      seatsLeft = 7;
+      ping();
+      yield* until(() => reads.length >= 3);
+      const button = () => p.root.all(Locator.inside(HtmlLocator.role("region", { name: "Courses" }), Locator.text("Loading..."))).length;
+      expect(button()).toBe(0); // a ping's read leaves "More" as it was
+      yield* p.expect(more).toExist();
+      yield* p.click(more);
+      yield* until(() => items() === shown("a", "b", "c"));
+      yield* p.expect(more).toBeAbsent();
+
+      // a write reads the list back with its marker, from its first page; the ping after it asks for a plain one
+      yield* p.type(HtmlLocator.label("Student id"), "ann");
+      yield* p.type(HtmlLocator.label("Course"), "a");
+      yield* p.submit(HtmlLocator.role("form", { name: "Subscribe form" }));
+      yield* until(() => items() === shown("a") && reads.includes("start 1:2"));
+      reads.length = 0;
+      ping();
+      yield* until(() => reads.length === 1);
+      yield* pause(100);
+      yield* TestHost.settle.pipe(Effect.ignore);
+      expect(reads).toEqual(["start plain"]);
+      // and the one after that keeps what is on screen again
+      yield* p.click(more);
+      yield* until(() => items() === shown("a", "b"));
+      reads.length = 0;
+      ping();
+      yield* until(() => reads.length === 2);
+      expect(reads).toEqual(["start plain", "a plain"]);
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer()))
   );
 }, 15_000);
