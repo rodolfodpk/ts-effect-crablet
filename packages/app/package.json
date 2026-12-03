@@ -8,8 +8,8 @@
     "./Config": "./src/Config.ts"
   },
   "dependencies": {
-    "effect": "4.1.4",
-    "@effect/sql-pg": "4.1.4",
+    "effect": "4.2.0",
+    "@effect/sql-pg": "4.2.0",
     "@crablet/commands": "workspace:*",
     "@crablet/eventstore": "workspace:*",
     "@crablet/event-poller": "workspace:*",

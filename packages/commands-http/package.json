@@ -16,14 +16,14 @@
     "./RequestMetrics": "./src/RequestMetrics.ts"
   },
   "dependencies": {
-    "effect": "4.1.4",
+    "effect": "4.2.0",
     "@crablet/commands": "workspace:*",
     "@crablet/eventstore": "workspace:*",
     "@crablet/metrics-otel": "workspace:*"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.1.4",
-    "@effect/sql-pg": "4.1.4",
+    "@effect/platform-node": "4.2.0",
+    "@effect/sql-pg": "4.2.0",
     "@crablet/test-support": "workspace:*"
   },
   "crablet": { "coverage": { "lines": 100 }, "typeEscapes": { "src": 0, "test": 10 } }

@@ -29,9 +29,9 @@
         "@crablet/processors-http": "workspace:*",
         "@crablet/views": "workspace:*",
         "@crablet/views-http": "workspace:*",
-        "@effect/platform-node": "4.1.4",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/platform-node": "4.2.0",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
         "pg": "8.23.1",
       },
       "devDependencies": {
@@ -44,9 +44,9 @@
       "version": "0.0.0",
       "dependencies": {
         "@crablet/commands-http": "workspace:*",
-        "@effect/platform-browser": "4.1.4",
+        "@effect/platform-browser": "4.2.0",
         "course-enrolment-app": "workspace:*",
-        "effect": "4.1.4",
+        "effect": "4.2.0",
         "foldkit": "0.170.0",
       },
       "devDependencies": {
@@ -60,7 +60,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@crablet/commands": "workspace:*",
-        "effect": "4.1.4",
+        "effect": "4.2.0",
       },
     },
     "examples/wallet-example-app": {
@@ -78,9 +78,9 @@
         "@crablet/processors-http": "workspace:*",
         "@crablet/views": "workspace:*",
         "@crablet/views-http": "workspace:*",
-        "@effect/platform-node": "4.1.4",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/platform-node": "4.2.0",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
         "pg": "8.23.1",
       },
       "devDependencies": {
@@ -96,8 +96,8 @@
         "@crablet/event-poller": "workspace:*",
         "@crablet/eventstore": "workspace:*",
         "@crablet/modules": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/automations": "workspace:*",
@@ -117,8 +117,8 @@
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
         "@crablet/modules": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
@@ -130,8 +130,8 @@
       "dependencies": {
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
@@ -145,12 +145,12 @@
         "@crablet/commands": "workspace:*",
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
-        "effect": "4.1.4",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
-        "@effect/platform-node": "4.1.4",
-        "@effect/sql-pg": "4.1.4",
+        "@effect/platform-node": "4.2.0",
+        "@effect/sql-pg": "4.2.0",
       },
     },
     "packages/db-migrations": {
@@ -172,8 +172,8 @@
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
         "@crablet/modules": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
@@ -186,8 +186,8 @@
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
         "@crablet/modules": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
@@ -199,8 +199,8 @@
       "version": "0.0.0",
       "dependencies": {
         "@crablet/metrics-otel": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
@@ -211,14 +211,14 @@
       "name": "@crablet/metrics-otel",
       "version": "0.0.0",
       "dependencies": {
-        "effect": "4.1.4",
+        "effect": "4.2.0",
       },
     },
     "packages/modules": {
       "name": "@crablet/modules",
       "version": "0.0.0",
       "dependencies": {
-        "effect": "4.1.4",
+        "effect": "4.2.0",
       },
     },
     "packages/outbox": {
@@ -229,8 +229,8 @@
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
         "@crablet/modules": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
@@ -242,11 +242,11 @@
       "dependencies": {
         "@crablet/eventstore": "workspace:*",
         "@crablet/modules": "workspace:*",
-        "effect": "4.1.4",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/commands": "workspace:*",
-        "@effect/platform-node": "4.1.4",
+        "@effect/platform-node": "4.2.0",
       },
     },
     "packages/test-support": {
@@ -254,7 +254,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@crablet/db-migrations": "workspace:*",
-        "effect": "4.1.4",
+        "effect": "4.2.0",
         "pg": "8.23.1",
       },
       "devDependencies": {
@@ -269,8 +269,8 @@
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
         "@crablet/modules": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
@@ -286,12 +286,12 @@
         "@crablet/eventstore": "workspace:*",
         "@crablet/metrics-otel": "workspace:*",
         "@crablet/views": "workspace:*",
-        "effect": "4.1.4",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@crablet/test-support": "workspace:*",
-        "@effect/platform-node": "4.1.4",
-        "@effect/sql-pg": "4.1.4",
+        "@effect/platform-node": "4.2.0",
+        "@effect/sql-pg": "4.2.0",
         "pg": "8.23.1",
       },
     },
@@ -299,8 +299,8 @@
       "name": "chaos-ui",
       "version": "0.0.0",
       "dependencies": {
-        "@effect/platform-browser": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/platform-browser": "4.2.0",
+        "effect": "4.2.0",
         "foldkit": "0.170.0",
       },
       "devDependencies": {
@@ -313,15 +313,15 @@
       "version": "0.0.0",
       "dependencies": {
         "@crablet/processors-http": "workspace:*",
-        "@effect/platform-browser": "4.1.4",
-        "effect": "4.1.4",
+        "@effect/platform-browser": "4.2.0",
+        "effect": "4.2.0",
         "foldkit": "0.170.0",
       },
       "devDependencies": {
         "@crablet/commands": "workspace:*",
         "@crablet/eventstore": "workspace:*",
         "@crablet/test-support": "workspace:*",
-        "@effect/sql-pg": "4.1.4",
+        "@effect/sql-pg": "4.2.0",
         "pg": "8.23.1",
         "vite": "7.3.7",
         "wallet-example-app": "workspace:*",
@@ -387,13 +387,13 @@
 
     "@csstools/css-tokenizer": ["@csstools/css-tokenizer@3.0.4", "", {}, "sha512-Vd/9EVDiu6PPJt9yAh6roZP6El1xHrdvIVGjyBsHR0RYwNHgL7FJPyIIW4fANJNG6FtyZfvlRPpFI4ZM/lubvw=="],
 
-    "@effect/platform-browser": ["@effect/platform-browser@4.1.4", "", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-oh6SxR62VaU8xzpVloHRJwK4ADBXCzlnjgcvV6zHc9h4PwmdhQvlfrXFu38tvqJTgK31Z1VnzbkLtymWHbEUSA=="],
+    "@effect/platform-browser": ["@effect/platform-browser@4.2.0", "", { "peerDependencies": { "effect": "^4.2.0" } }, "sha512-9rU28t5eEv7tJR+NMIZc6NlrCTtflaKtK2Jnfffkz7LU10Z0ZSI204q3O4R8lyLjRl3OmIyz7g+xXSoM1TcglQ=="],
 
-    "@effect/platform-node": ["@effect/platform-node@4.1.4", "", { "dependencies": { "@effect/platform-node-shared": "4.1.4", "undici": "^8.12.4" }, "peerDependencies": { "effect": "^4.1.4", "redis": ">=5.1.0 <7.0.0" } }, "sha512-h7QExTPq/RfYtHP/8tMlgfBvqYsuJKhxfkU6w0+NaF/ihqQ8Y3GH9t28ltupQjoqMM7P6W5gy8rOji7F0qVrmg=="],
+    "@effect/platform-node": ["@effect/platform-node@4.2.0", "", { "dependencies": { "@effect/platform-node-shared": "4.2.0", "undici": "^8.14.0" }, "peerDependencies": { "effect": "^4.2.0", "redis": ">=5.1.0 <7.0.0" } }, "sha512-WkG7WrPHMqwt4qEZJ7areQD3jrCqErPsfcwpi/qqgC2aw5ylkIf5iabNxKxzVyyqkkrM6Dmp5BKwZZ+9SXQKHw=="],
 
-    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.1.4", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.22.1" }, "peerDependencies": { "effect": "^4.1.4" } }, "sha512-DWdfphHGOFJNj/mYadgpT3jIm8aRXDcPrQiGXFBH4p2H4XmA7iYMrPsI8NxVgZ7kNX0q1+FGJZJama0tINHRAg=="],
+    "@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.0", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.0" } }, "sha512-jDUwIMXXv+K0cGVg/3P/rFeDNbmPZw1gMwLBXIl8YWo4tExNtE2BI6fSpiFG2ivF8vQ80ee9IZZ0D2YMoTXIEg=="],
 
-    "@effect/sql-pg": ["@effect/sql-pg@4.1.4", "", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-DHsmpIfJeCYiJVk3JwMQFAWaQAmKV/elUbBCjHFP7qeZtJ8dViUV/y/AHdUaZ+OmMwtr8J7ZXA7AlsKZ9hPiQA=="],
+    "@effect/sql-pg": ["@effect/sql-pg@4.2.0", "", { "peerDependencies": { "effect": "^4.2.0" } }, "sha512-NDVY4mmoD3xU2QYH7lfafWYPRkAKwsIJWjEY1bEl0FybMqrjDBs+/P2jxbSpH9yoPu7Luq8/E9b+4sAefelTzQ=="],
 
     "@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.28.2", "", { "os": "aix", "cpu": "ppc64" }, "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ=="],
 
@@ -871,7 +871,7 @@
 
     "eastasianwidth": ["eastasianwidth@0.2.0", "", {}, "sha512-I88TYZWc9XiYHRQ4/3c5rjjfgkjhLyW2luGIheGERbNQ6OY7yTybanSpDXZa8y7VUP9YmDcYa+eyq4ca7iLqWA=="],
 
-    "effect": ["effect@4.1.4", "", {}, "sha512-Tgrv/9FN+TZYyOn8XSli+fVqAfwDrDAkiX5Uu9vztINb675VTQdhD0gWI5Kzvhlh9QqzjZvw72iugqw5pwoghQ=="],
+    "effect": ["effect@4.2.0", "", {}, "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="],
 
     "emoji-regex": ["emoji-regex@8.0.0", "", {}, "sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A=="],
 
@@ -1159,7 +1159,7 @@
 
     "typescript": ["typescript@7.0.2", "", { "optionalDependencies": { "@typescript/typescript-aix-ppc64": "7.0.2", "@typescript/typescript-darwin-arm64": "7.0.2", "@typescript/typescript-darwin-x64": "7.0.2", "@typescript/typescript-freebsd-arm64": "7.0.2", "@typescript/typescript-freebsd-x64": "7.0.2", "@typescript/typescript-linux-arm": "7.0.2", "@typescript/typescript-linux-arm64": "7.0.2", "@typescript/typescript-linux-loong64": "7.0.2", "@typescript/typescript-linux-mips64el": "7.0.2", "@typescript/typescript-linux-ppc64": "7.0.2", "@typescript/typescript-linux-riscv64": "7.0.2", "@typescript/typescript-linux-s390x": "7.0.2", "@typescript/typescript-linux-x64": "7.0.2", "@typescript/typescript-netbsd-arm64": "7.0.2", "@typescript/typescript-netbsd-x64": "7.0.2", "@typescript/typescript-openbsd-arm64": "7.0.2", "@typescript/typescript-openbsd-x64": "7.0.2", "@typescript/typescript-sunos-x64": "7.0.2", "@typescript/typescript-win32-arm64": "7.0.2", "@typescript/typescript-win32-x64": "7.0.2" }, "bin": { "tsc": "bin/tsc" } }, "sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA=="],
 
-    "undici": ["undici@8.12.4", "", {}, "sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA=="],
+    "undici": ["undici@8.14.0", "", {}, "sha512-MqM6wqORYo0jb1WFUwFKZTFWFz6VeBMPj9op5Hq+RvlrQjISQCyLEfx5+/iqOLWC/LL1HliJ5t0NP1BgYpXeVQ=="],
 
     "undici-types": ["undici-types@7.24.6", "", {}, "sha512-WRNW+sJgj5OBN4/0JpHFqtqzhpbnV0GuB+OozA9gCL7a993SmU+1JBZCzLNxYsbMfIeDL+lTsphD5jN5N+n0zg=="],
 
@@ -1209,6 +1209,8 @@
 
     "@apidevtools/json-schema-ref-parser/undici": ["undici@6.29.0", "", {}, "sha512-R+RODBqp6i2pPflGdq+xIOUkl+RNfGgHwoinecKu/JCuf2uO06cOKoDbI2P7Dn6KcswdKwrczbU6IYJ6K8X+wg=="],
 
+    "@effect/platform-node-shared/ws": ["ws@8.23.1", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA=="],
+
     "@grpc/grpc-js/@grpc/proto-loader": ["@grpc/proto-loader@0.8.1", "", { "dependencies": { "lodash.camelcase": "^4.3.0", "long": "^5.0.0", "protobufjs": "^7.5.5", "yargs": "^17.7.2" }, "bin": { "proto-loader-gen-types": "build/bin/proto-loader-gen-types.js" } }, "sha512-wtF6h+DY6M3YaDBPAmvuuA6jV8Sif9MjtOI5euKFWRgCDl5PeDpPsHR9u2l6St5ceY8AZgoNDww5+HvEsXFsGg=="],
 
     "@isaacs/cliui/string-width": ["string-width@5.1.2", "", { "dependencies": { "eastasianwidth": "^0.2.0", "emoji-regex": "^9.2.2", "strip-ansi": "^7.0.1" } }, "sha512-HnLOCR3vjcY8beoNLtcjZ5/nxn2afmME6lhrDrebokqMap+XbeW8n9TXpPDOqdGK5qcI3oT0GKTW6wC7EMiVqA=="],
@@ -1250,6 +1252,10 @@
     "docker-modem/readable-stream": ["readable-stream@3.6.2", "", { "dependencies": { "inherits": "^2.0.3", "string_decoder": "^1.1.1", "util-deprecate": "^1.0.1" } }, "sha512-9u/sniCrY3D5WdsERHzHE4G2YCXqoG5FTHUiCC4SIbr6XcLZBY05ya9EKjYek9O5xOAwjGq+1JdGBAS7Q9ScoA=="],
 
     "dockerode/tar-fs": ["tar-fs@2.1.5", "", { "dependencies": { "chownr": "^1.1.1", "mkdirp-classic": "^0.5.2", "pump": "^3.0.0", "tar-stream": "^2.1.4" } }, "sha512-OboTd8mmMhZDNPV+UjQcK9yKAatXu2aJ+r1w4im1Otd4M4fl2hwvdoXUxIYHFTHWK/3y3FarBP70v3vwmGlOxw=="],
+
+    "foldkit/@effect/platform-browser": ["@effect/platform-browser@4.1.7", "", { "peerDependencies": { "effect": "^4.1.7" } }, "sha512-fvEGHHgsr4mJsLYkF+vCv+Uv5s1YtBzlUqcg5TNzxVA8WXEAkbOh4v/h1551VhtVai/3h0Pq9fkpJ1duBTxTnw=="],
+
+    "foldkit/effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
 
     "foldkit/parse5": ["parse5@8.0.1", "", { "dependencies": { "entities": "^8.0.0" } }, "sha512-z1e/HMG90obSGeidlli3hj7cbocou0/wa5HacvI3ASx34PecNjNQeaHNo5WIZpWofN9kgkqV1q5YvXe3F0FoPw=="],
 

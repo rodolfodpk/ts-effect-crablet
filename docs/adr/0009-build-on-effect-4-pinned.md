@@ -118,3 +118,15 @@ Typecheck clean, 1336 unit and 552 integration tests green, coverage at or above
   it to text.
 
 Typecheck clean, 1336 unit and 552 integration tests green; both OpenAPI documents unchanged.
+
+## Addendum (2026-12-02): moved to 4.2.0
+
+`effect`, `@effect/sql-pg`, `@effect/platform-node` and `@effect/platform-browser` went from `4.1.4` to `4.2.0` (the npm `latest`), with no code change. Of
+the release's breaking changes, only `HttpRouter.serve` (it now always builds its own router) touches this repository, and nothing here depended on the old
+behaviour. 4.2.0 ships Effect UI (`effect/ui`), the successor of Foldkit.
+
+- **Foldkit stays at 0.170.0, on a copy of Effect of its own.** Foldkit (0.171.1 the latest) peers `effect ~4.1.0`, so bun installs a nested
+  `effect@4.1.7` and `@effect/platform-browser@4.1.7` for it: each of the three pages runs two copies of Effect until it moves to Effect UI
+  ([plan](../history/plans/effect-ui-migration.md)).
+
+Typecheck clean, 1531 unit and 581 integration tests green; both OpenAPI documents unchanged.

@@ -23,9 +23,9 @@
     "@crablet/eventstore": "workspace:*",
     "@crablet/views": "workspace:*",
     "@crablet/views-http": "workspace:*",
-    "@effect/platform-node": "4.1.4",
-    "@effect/sql-pg": "4.1.4",
-    "effect": "4.1.4",
+    "@effect/platform-node": "4.2.0",
+    "@effect/sql-pg": "4.2.0",
+    "effect": "4.2.0",
     "pg": "8.23.1"
   },
   "devDependencies": {

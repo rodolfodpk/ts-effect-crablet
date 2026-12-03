@@ -9,9 +9,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "effect": "4.1.4",
+    "effect": "4.2.0",
     "foldkit": "0.170.0",
-    "@effect/platform-browser": "4.1.4",
+    "@effect/platform-browser": "4.2.0",
     "course-enrolment-app": "workspace:*",
     "@crablet/commands-http": "workspace:*"
   },

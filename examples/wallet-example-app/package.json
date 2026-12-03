@@ -8,9 +8,9 @@
   },
   "dependencies": {
     "@crablet/app": "workspace:*",
-    "effect": "4.1.4",
-    "@effect/sql-pg": "4.1.4",
-    "@effect/platform-node": "4.1.4",
+    "effect": "4.2.0",
+    "@effect/sql-pg": "4.2.0",
+    "@effect/platform-node": "4.2.0",
     "@crablet/eventstore": "workspace:*",
     "@crablet/commands": "workspace:*",
     "@crablet/views": "workspace:*",

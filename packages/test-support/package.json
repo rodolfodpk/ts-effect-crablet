@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@crablet/db-migrations": "workspace:*",
-    "effect": "4.1.4",
+    "effect": "4.2.0",
     "pg": "8.23.1"
   },
   "devDependencies": {

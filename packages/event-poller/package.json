@@ -28,8 +28,8 @@
     "internal": ["./BackoffState", "./EventFetcher", "./EventHandler", "./InstanceId", "./MonitorProcessors", "./PostgresProgressTracker", "./ProcessSettings", "./ProcessorConfig", "./ProgressPing", "./ProgressTracker", "./SqlEventFetcher"]
   },
   "dependencies": {
-    "effect": "4.1.4",
-    "@effect/sql-pg": "4.1.4",
+    "effect": "4.2.0",
+    "@effect/sql-pg": "4.2.0",
     "@crablet/eventstore": "workspace:*",
     "@crablet/modules": "workspace:*",
     "@crablet/metrics-otel": "workspace:*"
