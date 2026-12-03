@@ -1,6 +1,6 @@
 # chaos-ui
 
-A page for the kind lab ([the lab](../../docs/history/plans/kind-lab.md)), written with [Foldkit](https://foldkit.dev): break the wallet's pods on purpose and see who takes over, whether anything is lost, and whether the data is still consistent afterwards.
+A page for the kind lab ([the lab](../../docs/history/plans/kind-lab.md)), written with [Effect UI](https://ui.effect.website) (`effect/ui`, in `effect` since 4.2): break the wallet's pods on purpose and see who takes over, whether anything is lost, and whether the data is still consistent afterwards.
 It is a **lab tool**, not part of the framework or of an application: it can delete pods and empty a database, so it only talks to the kubectl context `kind-crablet-lab`.
 
 ## Run it

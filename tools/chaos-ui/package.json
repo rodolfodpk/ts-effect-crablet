@@ -10,13 +10,11 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "effect": "4.2.0",
-    "foldkit": "0.170.0",
-    "@effect/platform-browser": "4.2.0"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "pg": "8.23.1",
     "vite": "7.3.7"
   },
-  "crablet": { "typeEscapes": { "src": 3, "test": 18 } }
+  "crablet": { "typeEscapes": { "src": 3, "test": 4 } }
 }

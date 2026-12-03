@@ -1,25 +1,21 @@
 // The chaos lab page: who leads each module, the load generator, the pods, a run of chosen faults for N minutes, a check that the data is consistent afterwards, and a way to start from an empty database.
 // It does nothing by itself: every button is a call to the lab server (server/server.ts), which runs kubectl on your computer. `import type` for types: Node strips types but does not drop imports.
 import { Effect, Schema, Stream } from "effect";
-import { Http, Subscription } from "foldkit";
-import type { Runtime, Update } from "foldkit";
-import * as AsyncData from "foldkit/asyncData";
-import * as Command from "foldkit/command";
-import type { Document, HtmlBuilder } from "foldkit/html";
-import { defineMessageUnion } from "foldkit/message";
+import { HttpClient } from "effect/http";
+import { AsyncResult } from "effect/reactivity";
+import { Command, Component, Head, Query, Subscription, UiSchema } from "effect/ui";
+import type { View } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { Problem, problemFromError, sendCall, stateCall } from "./api.ts";
 import { Leaders, State, scenarios } from "./contract.ts";
 import type { SetLoad, StartRun } from "./contract.ts";
 
-// MODEL
-
-export const ServerState = AsyncData.Schema(State, Problem);
+// MODEL: what the page holds of its own. The lab's state is not here: it is the `ReadState` query's.
 
 const Notice = Schema.Struct({ ok: Schema.Boolean, text: Schema.String });
 const LeaderChange = Schema.Struct({ at: Schema.String, text: Schema.String });
 
 export const Model = Schema.Struct({
-  state: ServerState.schema,
   // what the last button did, until the next one
   notice: Schema.NullOr(Notice),
   // The load form is text, so a half-typed number is not lost; it is filled from the server once and then left alone (a refresh must not overwrite what you are typing).
@@ -34,10 +30,9 @@ export type Model = typeof Model.Type;
 
 // MESSAGE
 
-export const Message = defineMessageUnion({
-  Ticked: {},
-  SucceededState: { state: State },
-  FailedState: { problem: Problem },
+export const Message = UiSchema.TaggedEnum({
+  // a new read of the lab's state arrived (from the query's `onChange`)
+  SawState: { state: State },
   SucceededSend: { ok: Schema.Boolean, text: Schema.String },
   FailedSend: { label: Schema.String, problem: Problem },
 
@@ -58,34 +53,48 @@ export const Message = defineMessageUnion({
   ClickedVerify: {},
   ClickedClear: {},
   ConfirmedClear: {},
-  CancelledClear: {}
+  CancelledClear: {},
+  Ticked: {}
 });
 export type Message = typeof Message.Type;
 
-// COMMANDS
+// THE SERVER: one read and one write. Each captures the HTTP client when its Layer is built.
 
-export const FetchState = Command.define("FetchState", {
+// The lab's state, read every two seconds while the page is open (`ticks`, below), and again after each action.
+export class ReadState extends Query.Service<ReadState>()("chaos/ReadState", {
   args: {},
-  messages: [Message.SucceededState, Message.FailedState],
-  execute: () =>
-    stateCall.pipe(
-      Effect.map((state) => Message.SucceededState({ state })),
-      Effect.catch((error) => Effect.succeed(Message.FailedState({ problem: problemFromError(error) }))),
-      Effect.provide(Http.layer)
-    )
-});
+  success: State,
+  error: Problem,
+  staleTime: "0 seconds"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return () => stateCall.pipe(Effect.mapError(problemFromError), Effect.provideService(HttpClient.HttpClient, http));
+    })
+  );
+}
 
-// One call to the server that does something. The server answers with an Ack (ok or not, and a sentence), shown as the notice.
-export const Send = Command.define("Send", {
+// One call to the server that does something. The server answers with an Ack (ok or not, and a sentence), shown as the notice; the state is read again after it.
+export class Send extends Command.Service<Send>()("chaos/Send", {
   args: { path: Schema.String, body: Schema.String, label: Schema.String },
-  messages: [Message.SucceededSend, Message.FailedSend],
-  execute: ({ path, body, label }) =>
-    sendCall(path, body).pipe(
-      Effect.map((ack) => Message.SucceededSend({ ok: ack.ok, text: ack.text })),
-      Effect.catch((error) => Effect.succeed(Message.FailedSend({ label, problem: problemFromError(error) }))),
-      Effect.provide(Http.layer)
-    )
-});
+  success: Message,
+  invalidates: () => [ReadState]
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      return ({ path, body, label }) =>
+        sendCall(path, body).pipe(
+          Effect.match({
+            onSuccess: (ack) => Message.SucceededSend({ ok: ack.ok, text: ack.text }),
+            onFailure: (error) => Message.FailedSend({ label, problem: problemFromError(error) })
+          }),
+          Effect.provideService(HttpClient.HttpClient, http)
+        );
+    })
+  );
+}
 
 // FORMS: text in, a request or a sentence about what is wrong out
 
@@ -115,14 +124,6 @@ export const parseRun = (form: Model["run"]): StartRun | string => {
   return { scenarios: form.selected, minutes, intervalSeconds, holdSeconds, verifyAfter: form.verifyAfter };
 };
 
-// UPDATE
-
-const send = (model: Model, path: string, payload: unknown, label: string): Update.Return<Model, Message> => ({
-  model: { ...model, notice: null },
-  commands: [Send({ path, body: JSON.stringify(payload), label })]
-});
-const failed = (model: Model, text: string): Update.Return<Model, Message> => ({ model: { ...model, notice: { ok: false, text } } });
-
 // Which module changed hands since the last look, in words.
 export const leaderChanges = (before: typeof Leaders.Type | null, after: typeof Leaders.Type, at: string): ReadonlyArray<typeof LeaderChange.Type> =>
   before === null
@@ -133,85 +134,7 @@ export const leaderChanges = (before: typeof Leaders.Type | null, after: typeof 
           : [{ at, text: `${module}: ${before[module] ?? "nobody"} → ${after[module] ?? "nobody"}` }]
       );
 
-export const update = (model: Model, message: Message) =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    Ticked: () => ({ model, commands: [FetchState({})] }),
-    SucceededState: ({ state }) => ({
-      model: {
-        ...model,
-        state: ServerState.Success({ data: state }),
-        leaders: state.leaders,
-        changes: [...leaderChanges(model.leaders, state.leaders, state.now), ...model.changes].slice(0, 12),
-        load: model.load.filled
-          ? model.load
-          : { interval: String(state.load.intervalSeconds), min: String(state.load.minCommands), max: String(state.load.maxCommands), wallets: String(state.load.wallets), filled: true }
-      }
-    }),
-    FailedState: ({ problem }) => ({ model: { ...model, state: ServerState.Failure({ error: problem }) } }),
-    SucceededSend: ({ ok, text }) => ({ model: { ...model, notice: { ok, text } }, commands: [FetchState({})] }),
-    FailedSend: ({ label, problem }) => ({ model: { ...model, notice: { ok: false, text: `${label}: ${describeProblem(problem)}` } } }),
-
-    ChangedLoad: ({ field, value }) => ({ model: { ...model, load: { ...model.load, [field]: value } } }),
-    ClickedStartLoad: () => {
-      const request = parseLoad(model.load, true);
-      return typeof request === "string" ? failed(model, request) : send(model, "/api/load", request, "Start the load");
-    },
-    ClickedPauseLoad: () => {
-      const request = parseLoad(model.load, false);
-      return typeof request === "string" ? failed(model, request) : send(model, "/api/load", request, "Pause the load");
-    },
-    ClickedApplyLoad: () => {
-      const running = AsyncData.isSuccess(model.state) ? model.state.data.load.running : false;
-      const request = parseLoad(model.load, running);
-      return typeof request === "string" ? failed(model, request) : send(model, "/api/load", request, "Apply the load settings");
-    },
-
-    ToggledScenario: ({ id }) => ({
-      model: { ...model, run: { ...model.run, selected: model.run.selected.includes(id) ? model.run.selected.filter((s) => s !== id) : [...model.run.selected, id] } }
-    }),
-    ChangedRun: ({ field, value }) => ({ model: { ...model, run: { ...model.run, [field]: value } } }),
-    ToggledVerifyAfter: () => ({ model: { ...model, run: { ...model.run, verifyAfter: !model.run.verifyAfter } } }),
-    ClickedStartRun: () => {
-      const request = parseRun(model.run);
-      return typeof request === "string" ? failed(model, request) : send(model, "/api/run", request, "Start the run");
-    },
-    ClickedStopRun: () => send(model, "/api/run/stop", {}, "Stop the run"),
-    ClickedPauseRun: () => send(model, "/api/run/pause", { paused: true }, "Pause the run"),
-    ClickedResumeRun: () => send(model, "/api/run/pause", { paused: false }, "Resume the run"),
-
-    ClickedKill: ({ pod }) => send(model, "/api/kill", { pod }, `Kill ${pod}`),
-    ClickedVerify: () => send(model, "/api/verify", {}, "Verify"),
-    ClickedClear: () => ({ model: { ...model, confirmingClear: true } }),
-    CancelledClear: () => ({ model: { ...model, confirmingClear: false } }),
-    ConfirmedClear: () => send({ ...model, confirmingClear: false }, "/api/reset", { confirm: true }, "Clear the database")
-  });
-
-// INIT
-
-export const init: Runtime.ApplicationInit<Model, Message> = () => ({
-  model: {
-    state: AsyncData.Loading(),
-    notice: null,
-    load: { interval: "5", min: "10", max: "1000", wallets: "200", filled: false },
-    run: { selected: ["kill-views-leader"], minutes: "5", interval: "30", hold: "20", verifyAfter: true },
-    confirmingClear: false,
-    leaders: null,
-    changes: []
-  },
-  commands: [FetchState({})]
-});
-
-// SUBSCRIPTIONS: read the state every two seconds, always
-
-export const refreshEvery = "2 seconds";
-export const subscriptions = Subscription.make<Model, Message>()((entry) => ({
-  refresh: entry({ enabled: Schema.Boolean }, {
-    modelToDependencies: () => ({ enabled: true }),
-    dependenciesToStream: ({ enabled }) => (enabled ? Stream.tick(refreshEvery).pipe(Stream.map((): Message => Message.Ticked())) : Stream.empty)
-  })
-}));
-
-// VIEW
+// HELPERS: pure, tested on their own
 
 export const describeProblem = (problem: Problem): string =>
   problem._tag === "Unreachable"
@@ -280,142 +203,130 @@ export const ago = (now: string, at: string): string => `${formatDuration((Date.
 // What kind of line a log entry is, for its colour: what was done to the system, what was undone, or the system's answer.
 export const logKind = (text: string): "fault" | "heal" | "info" => (/^(fault:|killed|cut |paused|rolling)/.test(text) ? "fault" : /^(healed|resumed|run (finished|stopped|started|resumed)|reset)/.test(text) ? "heal" : "info");
 
-const chip = (h: HtmlBuilder<Message>, kind: string, text: string) => h.span([h.Class(`chip ${kind}`)], [h.span([h.Class("dot")], []), text]);
+// VIEW
 
-const leaderCard = (h: HtmlBuilder<Message>, module: string, pod: string | null, hint: string, tookOver: string | null) =>
-  h.div(
-    [h.Class(pod === null ? "leader none" : tookOver === null ? "leader" : "leader fresh")],
-    [
-      h.div([h.Class("leader-head")], [h.span([h.Class("leader-module")], [module]), ...(tookOver === null ? [] : [h.span([h.Class("took-over")], [`took over ${tookOver}`])])]),
-      h.div([h.Class("leader-pod")], [pod ?? "nobody leads"]),
-      h.div([h.Class("leader-hint")], [hint])
-    ]
+type H = Html.H<Message>;
+type Child = View.Content<Message> | string | null;
+
+const chip = (h: H, kind: string, text: string) => h.span.class(`chip ${kind}`).children(h.span.class("dot"), text);
+
+const leaderCard = (h: H, module: string, pod: string | null, hint: string, tookOver: string | null) =>
+  h.div.class(pod === null ? "leader none" : tookOver === null ? "leader" : "leader fresh").children(
+    h.div.class("leader-head").children(h.span.class("leader-module").children(module), tookOver === null ? null : h.span.class("took-over").children(`took over ${tookOver}`)),
+    h.div.class("leader-pod").children(pod ?? "nobody leads"),
+    h.div.class("leader-hint").children(hint)
   );
 
-const pulseTile = (h: HtmlBuilder<Message>, label: string, value: string, level: "ok" | "warn" | "bad" | "plain" = "plain") =>
-  h.div([h.Class(`pulse-tile ${level}`)], [h.div([h.Class("pulse-value")], [value]), h.div([h.Class("pulse-label")], [label])]);
+const pulseTile = (h: H, label: string, value: string, level: "ok" | "warn" | "bad" | "plain" = "plain") =>
+  h.div.class(`pulse-tile ${level}`).children(h.div.class("pulse-value").children(value), h.div.class("pulse-label").children(label));
 
-const field = (h: HtmlBuilder<Message>, label: string, input: ReturnType<HtmlBuilder<Message>["input"]>, hint?: string) =>
-  h.label([h.Class("field")], [h.span([h.Class("field-label")], [label]), input, ...(hint === undefined ? [] : [h.span([h.Class("field-hint")], [hint])])]);
+const numberInput = (h: H, label: string, value: string, min: number, max: number, on: (value: string) => Message, hint?: string) =>
+  h.label.class("field").children(
+    h.span.class("field-label").children(label),
+    h.input.attrs({ type: "number", min: String(min), max: String(max), "aria-label": label }).value(value).on("input", ({ value }) => on(value)),
+    hint === undefined ? null : h.span.class("field-hint").children(hint)
+  );
 
-const numberInput = (h: HtmlBuilder<Message>, label: string, value: string, min: number, max: number, on: (value: string) => Message, hint?: string) =>
-  field(h, label, h.input([h.Type("number"), h.Min(String(min)), h.Max(String(max)), h.AriaLabel(label), h.Value(value), h.OnInput(on)]), hint);
+const card = (h: H, title: string, body: ReadonlyArray<Child>, aside?: Child) =>
+  h.section.class("card").attr("aria-label", title).children(h.header.class("card-head").children(h.h2.children(title), aside), ...body);
 
-const card = (h: HtmlBuilder<Message>, title: string, body: ReadonlyArray<ReturnType<HtmlBuilder<Message>["div"]>>, aside?: ReturnType<HtmlBuilder<Message>["div"]>) =>
-  h.section([h.Class("card"), h.AriaLabel(title)], [h.header([h.Class("card-head")], [h.h2([], [title]), ...(aside === undefined ? [] : [aside])]), ...body]);
-
-const loadCard = (model: Model, s: State_, h: HtmlBuilder<Message>) => {
+const loadCard = (model: Model, s: State_, h: H) => {
   const load = s.load;
   const status = load.bursting ? chip(h, "busy", "sending a burst") : load.running ? chip(h, "ok", "running") : chip(h, "paused", "paused");
   return card(
     h,
     "Load",
     [
-      h.div(
-        [h.Class("grid four")],
-        [
-          numberInput(h, "Seconds between bursts", model.load.interval, 1, 3600, (value) => Message.ChangedLoad({ field: "interval", value })),
-          numberInput(h, "Fewest commands", model.load.min, 1, 5000, (value) => Message.ChangedLoad({ field: "min", value })),
-          numberInput(h, "Most commands", model.load.max, 1, 5000, (value) => Message.ChangedLoad({ field: "max", value })),
-          numberInput(h, "Wallets", model.load.wallets, 2, 5000, (value) => Message.ChangedLoad({ field: "wallets", value }), "more wallets, less contention")
-        ]
+      h.div.class("grid four").children(
+        numberInput(h, "Seconds between bursts", model.load.interval, 1, 3600, (value) => Message.ChangedLoad({ field: "interval", value })),
+        numberInput(h, "Fewest commands", model.load.min, 1, 5000, (value) => Message.ChangedLoad({ field: "min", value })),
+        numberInput(h, "Most commands", model.load.max, 1, 5000, (value) => Message.ChangedLoad({ field: "max", value })),
+        numberInput(h, "Wallets", model.load.wallets, 2, 5000, (value) => Message.ChangedLoad({ field: "wallets", value }), "more wallets, less contention")
       ),
-      h.div(
-        [h.Class("actions")],
-        [
-          load.running ? h.button([h.Class("btn"), h.OnClick(Message.ClickedPauseLoad())], ["Pause"]) : h.button([h.Class("btn primary"), h.OnClick(Message.ClickedStartLoad())], ["Start"]),
-          h.button([h.Class("btn"), h.OnClick(Message.ClickedApplyLoad())], ["Apply settings"]),
-          h.span([h.Class("muted")], [load.lastBurst === null ? "no burst yet" : `last burst: ${load.lastBurst}`])
-        ]
+      h.div.class("actions").children(
+        load.running ? h.button.class("btn").on("click", Message.ClickedPauseLoad()).children("Pause") : h.button.class("btn primary").on("click", Message.ClickedStartLoad()).children("Start"),
+        h.button.class("btn").on("click", Message.ClickedApplyLoad()).children("Apply settings"),
+        h.span.class("muted").children(load.lastBurst === null ? "no burst yet" : `last burst: ${load.lastBurst}`)
       ),
-      h.p([h.Class("note")], ["Settings change while it runs, with no restart. Each burst sends a random number of commands between the smallest and the largest, all at once."])
+      h.p.class("note").children("Settings change while it runs, with no restart. Each burst sends a random number of commands between the smallest and the largest, all at once.")
     ],
     status
   );
 };
 
-const podRole = (role: string) => h_roleLabel[role] ?? role;
-const h_roleLabel: Record<string, string> = { api: "API", workers: "worker", loadgen: "load", grafana: "grafana", postgres: "postgres", other: "other" };
+const roleLabel: Record<string, string> = { api: "API", workers: "worker", loadgen: "load", grafana: "grafana", postgres: "postgres", other: "other" };
+const podRole = (role: string) => roleLabel[role] ?? role;
 
-const podsCard = (s: State_, h: HtmlBuilder<Message>) =>
+const podLink = (h: H, pod: string, path: string) => h.a.class("muted").attrs({ href: `/api/pod/${pod}/${path}`, target: "_blank", rel: "noreferrer" }).children(path);
+
+const podsCard = (s: State_, h: H) =>
   card(
     h,
     "Pods",
     [
-      h.div(
-        [h.Class("table-wrap")],
-        [
-          h.table(
-            [h.Class("pods"), h.AriaLabel("Pods")],
-            [
-              h.thead([], [h.tr([], ["Pod", "Role", "State", "Restarts", "Node", "Age", ""].map((title) => h.th([h.Scope("col")], [title])))]),
-              h.tbody(
-                [],
-                s.pods.map((pod) =>
-                  h.tr(
-                    [h.Class(pod.phase === "Terminating" ? "terminating" : "")],
-                    [
-                      h.td([h.Class("mono")], [pod.name]),
-                      h.td([], [h.span([h.Class(`role ${pod.role}`)], [podRole(pod.role)])]),
-                      h.td([], [chip(h, pod.phase === "Running" && pod.ready ? "ok" : pod.phase === "Terminating" ? "paused" : "bad", pod.phase === "Running" && !pod.ready ? "not ready" : pod.phase.toLowerCase())]),
-                      h.td([h.Class("num")], [String(pod.restarts)]),
-                      h.td([h.Class("mono muted")], [pod.node.replace("crablet-lab-", "")]),
-                      h.td([h.Class("num muted")], [formatDuration(pod.ageSeconds)]),
-                      h.td([h.Class("actions-cell")], pod.role === "api" || pod.role === "workers" ? [...(pod.phase === "Running" ? [h.a([h.Class("muted"), h.Href(`/api/pod/${pod.name}/healthz`), h.Target("_blank"), h.Rel("noreferrer")], ["healthz"]), " ", h.a([h.Class("muted"), h.Href(`/api/pod/${pod.name}/status`), h.Target("_blank"), h.Rel("noreferrer")], ["status"]), " ", ...(pod.role === "api" ? [h.a([h.Class("muted"), h.Href(`/api/pod/${pod.name}/readyz`), h.Target("_blank"), h.Rel("noreferrer")], ["readyz"]), " "] : [])] : []), h.button([h.Class("btn small danger"), h.AriaLabel(`Kill ${pod.name}`), h.OnClick(Message.ClickedKill({ pod: pod.name }))], ["Kill"])] : [])
-                    ]
-                  )
+      h.div.class("table-wrap").children(
+        h.table.class("pods").attr("aria-label", "Pods").children(
+          h.thead.children(h.tr.children(["Pod", "Role", "State", "Restarts", "Node", "Age", ""].map((title) => h.th.attr("scope", "col").children(title)))),
+          h.tbody.children(
+            s.pods.map((pod) =>
+              h.tr.key(pod.name).class(pod.phase === "Terminating" && "terminating").children(
+                h.td.class("mono").children(pod.name),
+                h.td.children(h.span.class(`role ${pod.role}`).children(podRole(pod.role))),
+                h.td.children(chip(h, pod.phase === "Running" && pod.ready ? "ok" : pod.phase === "Terminating" ? "paused" : "bad", pod.phase === "Running" && !pod.ready ? "not ready" : pod.phase.toLowerCase())),
+                h.td.class("num").children(String(pod.restarts)),
+                h.td.class("mono muted").children(pod.node.replace("crablet-lab-", "")),
+                h.td.class("num muted").children(formatDuration(pod.ageSeconds)),
+                h.td.class("actions-cell").children(
+                  pod.role === "api" || pod.role === "workers"
+                    ? [
+                        ...(pod.phase === "Running"
+                          ? [podLink(h, pod.name, "healthz"), " ", podLink(h, pod.name, "status"), " ", ...(pod.role === "api" ? [podLink(h, pod.name, "readyz"), " "] : [])]
+                          : []),
+                        h.button.class("btn small danger").attr("aria-label", `Kill ${pod.name}`).on("click", Message.ClickedKill({ pod: pod.name })).children("Kill")
+                      ]
+                    : []
                 )
               )
-            ]
+            )
           )
-        ]
+        )
       )
     ],
-    h.span([h.Class("muted")], [`${s.pods.length} pods`])
+    h.span.class("muted").children(`${s.pods.length} pods`)
   );
 
 // The modules each pod runs and leads, by what the pod itself says (GET /status), with a flag where the database says otherwise.
-const modulesCard = (s: State_, h: HtmlBuilder<Message>) => {
+const modulesCard = (s: State_, h: H) => {
   const modules = ["views", "automations", "outbox"] as const;
   const wrong = disagreements(s);
   return card(
     h,
     "Modules by pod",
     [
-      h.div(
-        [h.Class("table-wrap")],
-        [
-          h.table(
-            [h.Class("pods"), h.AriaLabel("Modules by pod")],
-            [
-              h.thead([], [h.tr([], ["Pod", ...modules, "Up"].map((title) => h.th([h.Scope("col")], [title])))]),
-              h.tbody(
-                [],
-                s.reports.map((r) =>
-                  h.tr(
-                    [],
-                    [
-                      h.td([h.Class("mono")], [r.pod]),
-                      ...modules.map((module) => {
-                        const m = r.modules.find((x) => x.kind === module);
-                        return h.td([], [!r.answered ? chip(h, "bad", "no answer") : m === undefined || !m.runs ? h.span([h.Class("muted")], ["not run here"]) : m.leads ? chip(h, s.leaders[module] === r.pod ? "ok" : "bad", "leads") : chip(h, "paused", "standby")]);
-                      }),
-                      h.td([h.Class("num muted")], [r.answered ? formatDuration(r.uptimeSeconds) : ""])
-                    ]
-                  )
-                )
+      h.div.class("table-wrap").children(
+        h.table.class("pods").attr("aria-label", "Modules by pod").children(
+          h.thead.children(h.tr.children(["Pod", ...modules, "Up"].map((title) => h.th.attr("scope", "col").children(title)))),
+          h.tbody.children(
+            s.reports.map((r) =>
+              h.tr.key(r.pod).children(
+                h.td.class("mono").children(r.pod),
+                modules.map((module) => {
+                  const m = r.modules.find((x) => x.kind === module);
+                  return h.td.children(!r.answered ? chip(h, "bad", "no answer") : m === undefined || !m.runs ? h.span.class("muted").children("not run here") : m.leads ? chip(h, s.leaders[module] === r.pod ? "ok" : "bad", "leads") : chip(h, "paused", "standby"));
+                }),
+                h.td.class("num muted").children(r.answered ? formatDuration(r.uptimeSeconds) : "")
               )
-            ]
+            )
           )
-        ]
+        )
       ),
-      ...(wrong.length > 0 ? [h.p([h.Class("note")], [`The pod and the database disagree: ${wrong.join("; ")}.`])] : [])
+      wrong.length > 0 ? h.p.class("note").children(`The pod and the database disagree: ${wrong.join("; ")}.`) : null
     ],
-    h.span([h.Class("muted")], ["each pod's own account (GET /status)"])
+    h.span.class("muted").children("each pod's own account (GET /status)")
   );
 };
 
-const runCard = (model: Model, s: State_, h: HtmlBuilder<Message>) => {
+const runCard = (model: Model, s: State_, h: H) => {
   const run = s.run;
   const progress = (() => {
     if (!run.running || run.startedAt === null || run.endsAt === null) return 0;
@@ -427,175 +338,236 @@ const runCard = (model: Model, s: State_, h: HtmlBuilder<Message>) => {
     h,
     "Chaos run",
     [
-      h.div(
-        [h.Class("scenarios"), h.AriaLabel("Faults")],
+      h.div.class("scenarios").attr("aria-label", "Faults").children(
         scenarios.map((scenario) =>
-          h.label(
-            [h.Class(model.run.selected.includes(scenario.id) ? "scenario on" : "scenario")],
-            [
-              h.input([h.Type("checkbox"), h.AriaLabel(scenario.label), h.Checked(model.run.selected.includes(scenario.id)), h.OnClick(Message.ToggledScenario({ id: scenario.id })), ...(run.running ? [h.Disabled(true)] : [])]),
-              h.span([h.Class("scenario-text")], [h.span([h.Class("scenario-label")], [scenario.label]), h.span([h.Class("scenario-desc")], [scenario.description])])
-            ]
+          h.label.key(scenario.id).class(model.run.selected.includes(scenario.id) ? "scenario on" : "scenario").children(
+            h.input
+              .attrs({ type: "checkbox", "aria-label": scenario.label })
+              .checked(model.run.selected.includes(scenario.id))
+              .disabled(run.running)
+              .on("change", Message.ToggledScenario({ id: scenario.id })),
+            h.span.class("scenario-text").children(h.span.class("scenario-label").children(scenario.label), h.span.class("scenario-desc").children(scenario.description))
           )
         )
       ),
-      h.div(
-        [h.Class("grid three")],
-        [
-          numberInput(h, "Run for (minutes)", model.run.minutes, 1, 240, (value) => Message.ChangedRun({ field: "minutes", value })),
-          numberInput(h, "Fault every (seconds)", model.run.interval, 5, 600, (value) => Message.ChangedRun({ field: "interval", value }), "a random one of those chosen"),
-          numberInput(h, "Cut or pause lasts (seconds)", model.run.hold, 5, 300, (value) => Message.ChangedRun({ field: "hold", value }))
-        ]
+      h.div.class("grid three").children(
+        numberInput(h, "Run for (minutes)", model.run.minutes, 1, 240, (value) => Message.ChangedRun({ field: "minutes", value })),
+        numberInput(h, "Fault every (seconds)", model.run.interval, 5, 600, (value) => Message.ChangedRun({ field: "interval", value }), "a random one of those chosen"),
+        numberInput(h, "Cut or pause lasts (seconds)", model.run.hold, 5, 300, (value) => Message.ChangedRun({ field: "hold", value }))
       ),
-      h.label(
-        [h.Class("check")],
-        [h.input([h.Type("checkbox"), h.AriaLabel("Verify when the run ends"), h.Checked(model.run.verifyAfter), h.OnClick(Message.ToggledVerifyAfter())]), "Verify the data when the run ends"]
+      h.label.class("check").children(
+        h.input.attrs({ type: "checkbox", "aria-label": "Verify when the run ends" }).checked(model.run.verifyAfter).on("change", Message.ToggledVerifyAfter()),
+        "Verify the data when the run ends"
       ),
-      h.div(
-        [h.Class("actions")],
-        [
-          run.running ? h.button([h.Class("btn danger"), h.OnClick(Message.ClickedStopRun())], ["Stop the run"]) : h.button([h.Class("btn primary"), h.OnClick(Message.ClickedStartRun())], ["Start the run"]),
-          ...(run.running ? [run.paused ? h.button([h.Class("btn primary"), h.OnClick(Message.ClickedResumeRun())], ["Resume the run"]) : h.button([h.Class("btn"), h.OnClick(Message.ClickedPauseRun())], ["Pause the run"])] : []),
-          ...(run.running ? [h.span([h.Class("muted")], [`${run.faults} faults so far, ${formatDuration(remaining)} left${run.paused ? " (the clock is held)" : ""}`])] : [])
-        ]
+      h.div.class("actions").children(
+        run.running ? h.button.class("btn danger").on("click", Message.ClickedStopRun()).children("Stop the run") : h.button.class("btn primary").on("click", Message.ClickedStartRun()).children("Start the run"),
+        run.running ? (run.paused ? h.button.class("btn primary").on("click", Message.ClickedResumeRun()).children("Resume the run") : h.button.class("btn").on("click", Message.ClickedPauseRun()).children("Pause the run")) : null,
+        run.running ? h.span.class("muted").children(`${run.faults} faults so far, ${formatDuration(remaining)} left${run.paused ? " (the clock is held)" : ""}`) : null
       ),
-      ...(run.running ? [h.div([h.Class("progress"), h.AriaLabel("Run progress")], [h.div([h.Class("progress-bar"), h.Style({ width: `${progress.toFixed(1)}%` })], [])])] : [])
+      run.running ? h.div.class("progress").attr("aria-label", "Run progress").children(h.div.class("progress-bar").style({ width: `${progress.toFixed(1)}%` })) : null
     ],
     run.running ? (run.paused ? chip(h, "paused", "run paused") : chip(h, "busy", "running")) : chip(h, "paused", "idle")
   );
 };
 
-const logCard = (s: State_, model: Model, h: HtmlBuilder<Message>) =>
-  card(
-    h,
-    "What happened",
-    [
-      ...(model.changes.length === 0
-        ? []
-        : [h.div([h.Class("changes")], [h.div([h.Class("changes-title")], ["Leader changes"]), ...model.changes.map((c) => h.div([h.Class("change")], [h.span([h.Class("time")], [clock(c.at)]), h.span([], [c.text])]))])]),
-      s.run.log.length === 0
-        ? h.p([h.Class("muted")], ["Nothing yet. Start a run, or kill a pod above."])
-        : h.ul(
-            [h.Class("log"), h.AriaLabel("Log")],
-            [...s.run.log].reverse().map((entry) => h.li([h.Class(`log-line ${logKind(entry.text)}${entry.ok ? "" : " bad"}`)], [h.span([h.Class("time"), h.Title(entry.at)], [`${clock(entry.at)} · ${ago(s.now, entry.at)}`]), h.span([], [entry.text])]))
+const logCard = (s: State_, model: Model, h: H) =>
+  card(h, "What happened", [
+    model.changes.length === 0
+      ? null
+      : h.div.class("changes").children(h.div.class("changes-title").children("Leader changes"), model.changes.map((c) => h.div.class("change").children(h.span.class("time").children(clock(c.at)), h.span.children(c.text)))),
+    s.run.log.length === 0
+      ? h.p.class("muted").children("Nothing yet. Start a run, or kill a pod above.")
+      : h.ul.class("log").attr("aria-label", "Log").children(
+          [...s.run.log].reverse().map((entry) =>
+            h.li.class(`log-line ${logKind(entry.text)}${entry.ok ? "" : " bad"}`).children(h.span.class("time").attr("title", entry.at).children(`${clock(entry.at)} · ${ago(s.now, entry.at)}`), h.span.children(entry.text))
           )
-    ]
-  );
+        )
+  ]);
 
-const verifyCard = (s: State_, h: HtmlBuilder<Message>) => {
+const verifyCard = (s: State_, h: H) => {
   const v = s.verify;
   const result = v.result;
-  return card(
-    h,
-    "Is the data consistent?",
-    [
-      h.p([h.Class("note")], ["Pauses the load, waits for every processor to catch up, then compares the event log with what was built from it: balances, duplicates, overdrafts, notifications, the audit, the leaders."]),
-      h.div([h.Class("actions")], [h.button([h.Class("btn primary"), h.Disabled(v.running), h.OnClick(Message.ClickedVerify())], [v.running ? "Working..." : result === null ? "Verify now" : "Verify again"]), ...(v.running ? [h.span([h.Class("muted")], [v.step])] : [])]),
-      ...(result === null
-        ? []
-        : [
-            h.div(
-              [h.Class(result.ok ? "verdict ok" : "verdict bad")],
-              [
-                h.span([], [result.ok ? "Everything that must hold, holds." : `${result.checks.filter((c) => !c.info && !c.ok).length} of ${result.checks.filter((c) => !c.info).length} checks do not hold.`]),
-                h.span([h.Class("verdict-time")], [`checked at ${clock(result.at)} (${ago(s.now, result.at)}), after ${formatDuration(result.waitedSeconds)}`])
-              ]
-            ),
-            h.ul(
-              [h.Class("checks"), h.AriaLabel("Checks")],
-              // what does not hold first, then what does, then what is only information
-              [...result.checks].sort((a, b) => Number(a.info) - Number(b.info) || Number(a.ok) - Number(b.ok)).map((check) =>
-                h.li([h.Class(check.info ? "check-row info" : check.ok ? "check-row ok" : "check-row bad")], [h.span([h.Class("badge")], [check.info ? "INFO" : check.ok ? "PASS" : "FAIL"]), h.span([h.Class("check-text")], [h.span([h.Class("check-name")], [check.name]), h.span([h.Class("check-detail")], [check.detail])])])
+  return card(h, "Is the data consistent?", [
+    h.p.class("note").children("Pauses the load, waits for every processor to catch up, then compares the event log with what was built from it: balances, duplicates, overdrafts, notifications, the audit, the leaders."),
+    h.div.class("actions").children(
+      h.button.class("btn primary").disabled(v.running).on("click", Message.ClickedVerify()).children(v.running ? "Working..." : result === null ? "Verify now" : "Verify again"),
+      v.running ? h.span.class("muted").children(v.step) : null
+    ),
+    result === null
+      ? null
+      : h.div.class(result.ok ? "verdict ok" : "verdict bad").children(
+            h.span.children(result.ok ? "Everything that must hold, holds." : `${result.checks.filter((c) => !c.info && !c.ok).length} of ${result.checks.filter((c) => !c.info).length} checks do not hold.`),
+            h.span.class("verdict-time").children(`checked at ${clock(result.at)} (${ago(s.now, result.at)}), after ${formatDuration(result.waitedSeconds)}`)
+          ),
+    result === null
+      ? null
+      : h.ul.class("checks").attr("aria-label", "Checks").children(
+            // what does not hold first, then what does, then what is only information
+            [...result.checks]
+              .sort((a, b) => Number(a.info) - Number(b.info) || Number(a.ok) - Number(b.ok))
+              .map((check) =>
+                h.li.class(check.info ? "check-row info" : check.ok ? "check-row ok" : "check-row bad").children(
+                  h.span.class("badge").children(check.info ? "INFO" : check.ok ? "PASS" : "FAIL"),
+                  h.span.class("check-text").children(h.span.class("check-name").children(check.name), h.span.class("check-detail").children(check.detail))
+                )
               )
-            )
-          ])
-    ]
+          )
+  ]);
+};
+
+const dangerCard = (model: Model, h: H) =>
+  card(h, "Start from zero", [
+    h.p.class("note").children("Empties the log, the commands, the views and the processors' progress, restarts the positions, and has the load open new wallets. The schema stays. Grafana keeps its history."),
+    model.confirmingClear
+      ? h.div.class("confirm").attrs({ role: "alertdialog", "aria-label": "Confirm clearing the database" }).children(
+          h.p.children("Delete all the data in the lab database?"),
+          h.div.class("actions").children(h.button.class("btn danger").on("click", Message.ConfirmedClear()).children("Yes, clear it"), h.button.class("btn").on("click", Message.CancelledClear()).children("Cancel"))
+        )
+      : h.div.class("actions").children(h.button.class("btn danger").on("click", Message.ClickedClear()).children("Clear the database"))
+  ]);
+
+const content = (model: Model, s: State_, h: H) =>
+  h.div.class("stack").children(
+    h.div.class("leaders").attrs({ role: "group", "aria-label": "Leaders" }).children(
+      ([["views", "Views", "builds the read tables"], ["automations", "Automations", "reacts to events"], ["outbox", "Outbox", "publishes events"]] as const).map(([key, title, hint]) => {
+        const change = model.changes.find((c) => c.text.startsWith(`${key}:`));
+        const recent = change !== undefined && Date.parse(s.now) - Date.parse(change.at) < 120_000;
+        return leaderCard(h, title, s.leaders[key], hint, recent ? ago(s.now, change.at) : null);
+      })
+    ),
+    h.div.class("pulse").attr("aria-label", "Right now").children(
+      pulseTile(h, "commands per second", s.pulse.commandsPerSecond.toFixed(1)),
+      pulseTile(h, "events per second", s.pulse.eventsPerSecond.toFixed(1)),
+      pulseTile(h, "events waiting for processors", s.pulse.pendingEvents === null ? "?" : s.pulse.pendingEvents.toLocaleString("en"), s.pulse.pendingEvents === null ? "plain" : s.pulse.pendingEvents > 5000 ? "bad" : s.pulse.pendingEvents > 500 ? "warn" : "ok"),
+      pulseTile(h, "slowest processor behind by", s.pulse.behindSeconds === null ? "?" : formatDuration(s.pulse.behindSeconds), s.pulse.behindSeconds === null ? "plain" : s.pulse.behindSeconds >= 30 ? "bad" : s.pulse.behindSeconds >= 5 ? "warn" : "ok"),
+      pulseTile(h, "commands in the log", s.commands.toLocaleString("en")),
+      pulseTile(h, "events in the log", s.events.toLocaleString("en")),
+      pulseTile(h, "database size (WAL " + (s.storage === null ? "?" : formatBytes(s.storage.walBytes)) + ")", s.storage === null ? "?" : formatBytes(s.storage.databaseBytes)),
+      pulseTile(h, "free on the nodes' disk", s.storage?.nodeDiskFreeBytes == null ? "?" : formatBytes(s.storage.nodeDiskFreeBytes), s.storage?.nodeDiskFreeBytes == null || s.storage.nodeDiskSizeBytes == null ? "plain" : diskLevel(s.storage.nodeDiskFreeBytes, s.storage.nodeDiskSizeBytes))
+    ),
+    loadCard(model, s, h),
+    h.div.class("two").children(runCard(model, s, h), logCard(s, model, h)),
+    podsCard(s, h),
+    modulesCard(s, h),
+    verifyCard(s, h),
+    dangerCard(model, h)
+  );
+
+const healthBanner = (s: State_, h: H) => {
+  const health = healthOf(s);
+  return h.div.class(`banner ${health.level}`).attr("role", "status").children(
+    h.strong.children(health.level === "ok" ? "Healthy" : health.level === "warn" ? "Worth watching" : "Needs attention"),
+    health.reasons.length === 0 ? " every module has a leader, every pod is ready, the processors are caught up" : `: ${health.reasons.join("; ")}`
   );
 };
 
-const dangerCard = (model: Model, h: HtmlBuilder<Message>) =>
-  card(
-    h,
-    "Start from zero",
-    [
-      h.p([h.Class("note")], ["Empties the log, the commands, the views and the processors' progress, restarts the positions, and has the load open new wallets. The schema stays. Grafana keeps its history."]),
-      model.confirmingClear
-        ? h.div([h.Class("confirm"), h.Role("alertdialog"), h.AriaLabel("Confirm clearing the database")], [h.p([], ["Delete all the data in the lab database?"]), h.div([h.Class("actions")], [h.button([h.Class("btn danger"), h.OnClick(Message.ConfirmedClear())], ["Yes, clear it"]), h.button([h.Class("btn"), h.OnClick(Message.CancelledClear())], ["Cancel"])])])
-        : h.div([h.Class("actions")], [h.button([h.Class("btn danger"), h.OnClick(Message.ClickedClear())], ["Clear the database"])])
-    ]
+const page = (h: H, model: Model, state: AsyncResult.AsyncResult<State_, Problem>) => {
+  const shown = AsyncResult.isSuccess(state) ? state.value : null;
+  return h.main.children(
+    h.header.class("page-head").children(
+      h.div.children(h.h1.children("Chaos lab"), h.p.class("muted").children("Break the wallet's pods on purpose and see who takes over, whether anything is lost, and that the data is still consistent.")),
+      h.nav.class("links").attr("aria-label", "Other pages of the lab").children(
+        h.a.attrs({ href: "http://localhost:3000/d/crablet-overview/crablet?orgId=1&from=now-15m&to=now&refresh=5s&var-fresh=20", target: "_blank", rel: "noreferrer" }).children("Grafana ↗"),
+        h.a.attrs({ href: "http://localhost:5173", target: "_blank", rel: "noreferrer" }).children("Processors ↗"),
+        h.a.attrs({ href: "http://localhost:8081/api/wallets", target: "_blank", rel: "noreferrer" }).children("Wallets ↗"),
+        shown === null ? null : h.span.class("context").children(shown.context)
+      )
+    ),
+    shown === null ? null : healthBanner(shown, h),
+    model.notice === null ? null : h.p.class(model.notice.ok ? "notice" : "notice bad").attr("role", "status").children(model.notice.text),
+    AsyncResult.matchWithError(state, {
+      onInitial: () => h.p.class("muted").children("Loading..."),
+      onError: (problem) => h.p.class("notice bad").attr("role", "alert").children(describeProblem(problem)),
+      onDefect: (defect) => h.p.class("notice bad").attr("role", "alert").children(`The page failed: ${String(defect)}`),
+      onSuccess: ({ value }) => content(model, value, h)
+    })
   );
+};
 
-export const view = (model: Model, h: HtmlBuilder<Message>): Document => ({
-  title: "Chaos lab",
-  body: h.main(
-    [],
-    [
-      h.header(
-        [h.Class("page-head")],
-        [
-          h.div([], [h.h1([], ["Chaos lab"]), h.p([h.Class("muted")], ["Break the wallet's pods on purpose and see who takes over, whether anything is lost, and that the data is still consistent."])]),
-          h.nav(
-            [h.Class("links"), h.AriaLabel("Other pages of the lab")],
-            [
-              h.a([h.Href("http://localhost:3000/d/crablet-overview/crablet?orgId=1&from=now-15m&to=now&refresh=5s&var-fresh=20"), h.Target("_blank"), h.Rel("noreferrer")], ["Grafana ↗"]),
-              h.a([h.Href("http://localhost:5173"), h.Target("_blank"), h.Rel("noreferrer")], ["Processors ↗"]),
-              h.a([h.Href("http://localhost:8081/api/wallets"), h.Target("_blank"), h.Rel("noreferrer")], ["Wallets ↗"]),
-              ...(AsyncData.isSuccess(model.state) ? [h.span([h.Class("context")], [model.state.data.context])] : [])
-            ]
-          )
-        ]
-      ),
-      ...(AsyncData.isSuccess(model.state)
-        ? (() => {
-            const health = healthOf(model.state.data);
-            return [h.div([h.Class(`banner ${health.level}`), h.Role("status")], [h.strong([], [health.level === "ok" ? "Healthy" : health.level === "warn" ? "Worth watching" : "Needs attention"]), health.reasons.length === 0 ? " every module has a leader, every pod is ready, the processors are caught up" : `: ${health.reasons.join("; ")}`])];
-          })()
-        : []),
-      ...(model.notice === null ? [] : [h.p([h.Class(model.notice.ok ? "notice" : "notice bad"), h.Role("status")], [model.notice.text])]),
-      AsyncData.match(model.state, {
-        onIdle: () => h.p([h.Class("muted")], [""]),
-        onLoading: () => h.p([h.Class("muted")], ["Loading..."]),
-        onFailure: (problem) => h.p([h.Class("notice bad"), h.Role("alert")], [describeProblem(problem)]),
-        onRefreshing: (s) => content(model, s, h),
-        onStale: ({ data }) => content(model, data, h),
-        onSuccess: (s) => content(model, s, h)
-      })
-    ]
-  )
+// THE PAGE
+
+export const initialModel: Model = {
+  notice: null,
+  load: { interval: "5", min: "10", max: "1000", wallets: "200", filled: false },
+  run: { selected: ["kill-views-leader"], minutes: "5", interval: "30", hold: "20", verifyAfter: true },
+  confirmingClear: false,
+  leaders: null,
+  changes: []
+};
+
+const send = (path: string, payload: unknown, label: string) => Send.make({ path, body: JSON.stringify(payload), label });
+
+// The tick calls nothing itself: it asks for the query to be read again.
+export class RereadState extends Command.Service<RereadState>()("chaos/RereadState", { invalidates: () => [ReadState] }) {
+  static readonly layer = this.toLayer(() => Effect.succeed(Component.noop));
+}
+
+// A tick of the page's own, not the query's `refetchInterval`: that pauses while the tab is hidden or the browser is offline, and a leader change must be
+// seen while you look at Grafana, or while the laptop has no network (the lab is local).
+export const refreshEvery = "2 seconds";
+const ticks = Subscription.make("ticks", Stream.tick(refreshEvery).pipe(Stream.map(() => Message.Ticked())));
+
+// The page with what it needs still open: `ReadState`, `RereadState` and `Send`. `entry.ts` provides them.
+export const ChaosLab = Html.component({
+  name: "ChaosLab",
+  model: Model,
+  message: Message,
+  queries: {
+    state: {
+      query: ReadState,
+      args: () => ({}),
+      // each read of the state goes through `update` too: the leaders are compared with the last read, and the load form is filled once
+      onChange: (result) => (AsyncResult.isSuccess(result) ? Message.SawState({ state: result.value }) : undefined)
+    }
+  }
+}).make({
+  init: () => initialModel,
+  update: {
+    // Reading again would restart a read in flight, so a read slower than the tick would never finish.
+    Ticked: ($) => ($.queries.state.waiting ? $.model : $.run(RereadState.make())),
+    SawState: ($, { state }) =>
+      $.evolve({
+        leaders: state.leaders,
+        changes: (changes) => [...leaderChanges($.model.leaders, state.leaders, state.now), ...changes].slice(0, 12),
+        load: (load) =>
+          load.filled ? load : { interval: String(state.load.intervalSeconds), min: String(state.load.minCommands), max: String(state.load.maxCommands), wallets: String(state.load.wallets), filled: true }
+      }),
+    SucceededSend: ($, { ok, text }) => $.evolve({ notice: { ok, text } }),
+    FailedSend: ($, { label, problem }) => $.evolve({ notice: { ok: false, text: `${label}: ${describeProblem(problem)}` } }),
+
+    ChangedLoad: ($, { field, value }) => $.evolve({ load: (load) => ({ ...load, [field]: value }) }),
+    ClickedStartLoad: ($) => {
+      const request = parseLoad($.model.load, true);
+      return typeof request === "string" ? $.evolve({ notice: { ok: false, text: request } }) : $.evolve({ notice: null }).run(send("/api/load", request, "Start the load"));
+    },
+    ClickedPauseLoad: ($) => {
+      const request = parseLoad($.model.load, false);
+      return typeof request === "string" ? $.evolve({ notice: { ok: false, text: request } }) : $.evolve({ notice: null }).run(send("/api/load", request, "Pause the load"));
+    },
+    ClickedApplyLoad: ($) => {
+      const state = $.queries.state;
+      const request = parseLoad($.model.load, AsyncResult.isSuccess(state) ? state.value.load.running : false);
+      return typeof request === "string" ? $.evolve({ notice: { ok: false, text: request } }) : $.evolve({ notice: null }).run(send("/api/load", request, "Apply the load settings"));
+    },
+
+    ToggledScenario: ($, { id }) => $.evolve({ run: (run) => ({ ...run, selected: run.selected.includes(id) ? run.selected.filter((s) => s !== id) : [...run.selected, id] }) }),
+    ChangedRun: ($, { field, value }) => $.evolve({ run: (run) => ({ ...run, [field]: value }) }),
+    ToggledVerifyAfter: ($) => $.evolve({ run: (run) => ({ ...run, verifyAfter: !run.verifyAfter }) }),
+    ClickedStartRun: ($) => {
+      const request = parseRun($.model.run);
+      return typeof request === "string" ? $.evolve({ notice: { ok: false, text: request } }) : $.evolve({ notice: null }).run(send("/api/run", request, "Start the run"));
+    },
+    ClickedStopRun: ($) => $.evolve({ notice: null }).run(send("/api/run/stop", {}, "Stop the run")),
+    ClickedPauseRun: ($) => $.evolve({ notice: null }).run(send("/api/run/pause", { paused: true }, "Pause the run")),
+    ClickedResumeRun: ($) => $.evolve({ notice: null }).run(send("/api/run/pause", { paused: false }, "Resume the run")),
+
+    ClickedKill: ($, { pod }) => $.evolve({ notice: null }).run(send("/api/kill", { pod }, `Kill ${pod}`)),
+    ClickedVerify: ($) => $.evolve({ notice: null }).run(send("/api/verify", {}, "Verify")),
+    ClickedClear: ($) => $.evolve({ confirmingClear: true }),
+    CancelledClear: ($) => $.evolve({ confirmingClear: false }),
+    ConfirmedClear: ($) => $.evolve({ confirmingClear: false, notice: null }).run(send("/api/reset", { confirm: true }, "Clear the database"))
+  },
+  subscriptions: () => [ticks],
+  head: () => [Head.title("Chaos lab")],
+  view: (h, model) => page(h, model, h.queries.state)
 });
-
-const content = (model: Model, s: State_, h: HtmlBuilder<Message>) =>
-  h.div(
-    [h.Class("stack")],
-    [
-      h.div(
-        [h.Class("leaders"), h.AriaLabel("Leaders")],
-        (
-          [["views", "Views", "builds the read tables"], ["automations", "Automations", "reacts to events"], ["outbox", "Outbox", "publishes events"]] as const
-        ).map(([key, title, hint]) => {
-          const change = model.changes.find((c) => c.text.startsWith(`${key}:`));
-          const recent = change !== undefined && Date.parse(s.now) - Date.parse(change.at) < 120_000;
-          return leaderCard(h, title, s.leaders[key], hint, recent ? ago(s.now, change.at) : null);
-        })
-      ),
-      h.div(
-        [h.Class("pulse"), h.AriaLabel("Right now")],
-        [
-          pulseTile(h, "commands per second", s.pulse.commandsPerSecond.toFixed(1)),
-          pulseTile(h, "events per second", s.pulse.eventsPerSecond.toFixed(1)),
-          pulseTile(h, "events waiting for processors", s.pulse.pendingEvents === null ? "?" : s.pulse.pendingEvents.toLocaleString("en"), s.pulse.pendingEvents === null ? "plain" : s.pulse.pendingEvents > 5000 ? "bad" : s.pulse.pendingEvents > 500 ? "warn" : "ok"),
-          pulseTile(h, "slowest processor behind by", s.pulse.behindSeconds === null ? "?" : formatDuration(s.pulse.behindSeconds), s.pulse.behindSeconds === null ? "plain" : s.pulse.behindSeconds >= 30 ? "bad" : s.pulse.behindSeconds >= 5 ? "warn" : "ok"),
-          pulseTile(h, "commands in the log", s.commands.toLocaleString("en")),
-          pulseTile(h, "events in the log", s.events.toLocaleString("en")),
-          pulseTile(h, "database size (WAL " + (s.storage === null ? "?" : formatBytes(s.storage.walBytes)) + ")", s.storage === null ? "?" : formatBytes(s.storage.databaseBytes)),
-          pulseTile(h, "free on the nodes' disk", s.storage?.nodeDiskFreeBytes == null ? "?" : formatBytes(s.storage.nodeDiskFreeBytes), s.storage?.nodeDiskFreeBytes == null || s.storage.nodeDiskSizeBytes == null ? "plain" : diskLevel(s.storage.nodeDiskFreeBytes, s.storage.nodeDiskSizeBytes))
-        ]
-      ),
-      loadCard(model, s, h),
-      h.div([h.Class("two")], [runCard(model, s, h), logCard(s, model, h)]),
-      podsCard(s, h),
-      modulesCard(s, h),
-      verifyCard(s, h),
-      dangerCard(model, h)
-    ]
-  );

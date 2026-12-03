@@ -1,6 +1,6 @@
 # Plan: move the three pages from Foldkit 0.x to Effect UI
 
-**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phase 0 (Effect 4.2.0) and phase 1 (the spike) done; phase 2 next.
+**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phases 0 (Effect 4.2.0), 1 (the spike) and 2 (`tools/chaos-ui`) done; phase 3 next.
 
 ## Context
 
@@ -79,7 +79,7 @@ Answer, and record here:
 - (e) The Vite build: bundle size against today's, and no Node module pulled in (the browser-safe tests stay).
 - (f) Relative URLs: does the integration test still need `globalThis.location`, or does `HtmlPlay` take a base URL?
 
-### 2. `tools/chaos-ui` (0.5 day)
+### 2. `tools/chaos-ui` (0.5 day) - DONE, see "Results"
 First, because it imports nothing from `@crablet/*` and has one test file. `FetchState` becomes a query (refetched after each `Send`); `Send` a
 `Command.Service`; the "clear the database" confirmation stays a Model flag (or `AlertDialog`, decision 3). `page.test.ts` rewritten as Stories and Scenes
 with the same cases. Foldkit removed from its `package.json`.
@@ -140,3 +140,19 @@ A cut-down admin page in an untracked `tools/effect-ui-spike`, deleted afterward
 - **`BrowserHost.mount`** worked in Chrome against the wallet app through the Vite proxy.
 
 No blocker: phase 2 can start.
+
+### Phase 2, `tools/chaos-ui` (2026-12-02)
+- **The read is a query, the write a `Command.Service`.** `ReadState` (no args, `staleTime` 0, `refetchInterval` 2 s) replaces `FetchState` and the tick Subscription; `Send` replaces the Foldkit Command and `invalidates` `ReadState`, so each action is followed by a read with no message for it. `AsyncData` and `ServerState` are gone from the Model.
+- **What the page derives from successive reads stays in the Model**, through the query entry's `onChange`: each Success sends `SawState`, whose `update` compares the leaders with the last read (the "Leader changes" list) and fills the load form once. `ClickedApplyLoad` reads the state from `$.queries`. A read that comes back with only its `waiting` flag changed sends `SawState` again with the same state, which changes nothing.
+- **The confirm step stays a Model flag** (decision 3): an `AlertDialog` would not replace code we wrote, only the three lines of the flag.
+- **`R` is pinned.** `test/requirements.types.ts`: the bare page needs `ReadState | Send`; `ChaosLabLive` (the page with their Layers, in `entry.ts`) needs only `HttpClient`, which `FetchHttpClient.layer` gives. Both equalities and the `@ts-expect-error` bite.
+- **Tests.** The 18 tests became 24: the pure functions' tests unchanged; the Stories on `Story.make` with `loaded("state", ...)`, `expectExact(Send)`, the issued args and `invalidates`, `resolve`; Scenes on `HtmlScene` that type in the load form, click Kill and the clear confirmation. Three deliberate breaks (no `invalidates`, no confirm step, no `onChange`) each fail a test. A story that ends with the query unloaded fails ("has no result"), so the first test keeps it pending explicitly.
+- **Type escapes:** test 18 → 4 (the scene matchers' `as never` / `as any` are gone); src unchanged (3, in `api.ts` and `contract.ts`).
+- **Dependencies:** `foldkit` and `@effect/platform-browser` out of `tools/chaos-ui/package.json` (`FetchHttpClient` is in `effect/http`).
+- **Build:** 340 kB (119 kB gzip); no `node:` import (the one match is `effect`'s guarded `getBuiltinModule` lookup).
+- **In Chrome**, against a throwaway stand-in for the lab server (no kind cluster): the page rendered, Kill and Start the run each sent their request and were followed by a read, the views leader change was listed, the run controls switched to Stop / Pause; no console error.
+- **Corrected after a code review:** the query's `refetchInterval` pauses while the tab is hidden or the browser is offline, so a leader change that reverted
+  meanwhile was lost. A tick Subscription is back: it runs `RereadState`, which only invalidates `ReadState`, and does nothing while a read is in flight
+  (an invalidation restarts it, so a read slower than the tick would never finish). `test/polling.test.ts` plays the page hidden and offline with a slow read.
+  The bare page now needs `ReadState | RereadState | Send`.
+- **Found, not changed (it predates the migration):** with the lab server stopped, Vite's proxy answers 500 and the page says the answer "does not match the contract" instead of "not reachable" (`api.ts` decodes any status). Phase 0 saw the same on Foldkit.

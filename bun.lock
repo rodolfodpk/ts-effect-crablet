@@ -299,9 +299,7 @@
       "name": "chaos-ui",
       "version": "0.0.0",
       "dependencies": {
-        "@effect/platform-browser": "4.2.0",
         "effect": "4.2.0",
-        "foldkit": "0.170.0",
       },
       "devDependencies": {
         "pg": "8.23.1",

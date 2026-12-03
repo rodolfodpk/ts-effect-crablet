@@ -1,5 +1,5 @@
 // What the page and the lab server say to each other. Both import this file: the server encodes its answers with these Schemas and the page decodes them, so a field one side
-// changes and the other does not is a decoding error on the page ("Mismatch"), not a blank cell. It imports no foldkit and no node, so both sides (and the tests) can use it.
+// changes and the other does not is a decoding error on the page ("Mismatch"), not a blank cell. It imports no `effect/ui` and no node, so both sides (and the tests) can use it.
 import { Schema } from "effect";
 
 // The faults the page can run. `hold` is how long a fault that has an end (a partition, a pause) lasts before it is healed.
