@@ -10,8 +10,6 @@
   },
   "dependencies": {
     "effect": "4.2.0",
-    "foldkit": "0.170.0",
-    "@effect/platform-browser": "4.2.0",
     "course-enrolment-app": "workspace:*",
     "@crablet/commands-http": "workspace:*"
   },
@@ -20,5 +18,5 @@
     "pg": "8.23.1",
     "vite": "7.3.7"
   },
-  "crablet": { "typeEscapes": { "src": 1, "test": 18 } }
+  "crablet": { "typeEscapes": { "src": 1, "test": 1 } }
 }

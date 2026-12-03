@@ -1,58 +1,116 @@
 // The live-update feed: what the page does with a ping, and the reconnecting stream (backoff, reset) against fake connections.
 import { describe, expect, test } from "bun:test";
 import { Duration, Effect, Stream } from "effect";
-import { Scene, Story } from "foldkit/test";
+import type { Scope } from "effect";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator, Story } from "effect/ui/testing";
 import { reconnectDelay, reconnecting } from "../src/api.ts";
-import { FetchCourse, FetchCourses, Lookup, Message, feedNote, init, update, view, type Model } from "../src/main.ts";
+import { CourseEnrolment, Message, SubscribeStudent, feedNote } from "../src/main.ts";
 
-expect.extend(Scene.sceneMatchers as never);
+const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));
 
-const start: Model = init().model;
-const noCourses = Message.SucceededFetchCourses({ items: [], next: null, append: false });
 const math = { courseId: "math", capacity: 3, subscribers: 1, seatsLeft: 2 };
+const noCourses = [{ items: [], next: null }];
+const reading = <Q extends { readonly name: string; readonly args: unknown }>(s: { readonly queryInfo: ReadonlyArray<Q> }) =>
+  Object.fromEntries(s.queryInfo.filter((q) => q.args !== undefined).map((q) => [q.name, q.args]));
 
 describe("a ping from the feed", () => {
-  test("reads the list again, from its first page, under the filter in effect", () => {
-    Story.story(
-      update,
-      Story.given<Model>({ ...start, courses: { ...start.courses, applied: "ma", filter: "mathx" } }),
-      Story.message(Message.ReceivedSeatMapPing()),
-      Story.model((m: Model) => expect(m.feed).toBe("live")),
-      Story.Command.expectExact(FetchCourses({ q: "ma", after: null, append: false, consistentWith: null })),
-      Story.Command.resolve(FetchCourses, noCourses)
-    );
-  });
+  test("reads the list again, from its first page, under the filter in effect, without a marker", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", noCourses).send(Message.ChangedCourseFilter({ value: "ma" })).send(Message.SubmittedCourseFilter()).loaded("courses", noCourses);
+        s.send(Message.ChangedCourseFilter({ value: "mathx" })); // typed, not applied
+        const before = reading(s)["courses"];
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        expect(s.model.feed).toBe("live");
+        expect(reading(s)["courses"]).toMatchObject({ q: "ma", consistentWith: null, eventual: false });
+        expect(reading(s)["courses"]).not.toEqual(before);
+        s.loaded("courses", noCourses);
+      })
+    ));
 
-  test("also reads again the course on show", () => {
-    Story.story(
-      update,
-      Story.given<Model>({ ...start, lookupCourseId: "math", lookup: Lookup.Success({ data: math }) }),
-      Story.message(Message.ReceivedSeatMapPing()),
-      Story.Command.expectExact(FetchCourses({ q: "", after: null, append: false, consistentWith: null }), FetchCourse({ courseId: "math", consistentWith: null })),
-      Story.Command.resolve(FetchCourses, noCourses),
-      Story.Command.resolve(FetchCourse, Message.SucceededFetchCourse({ course: math }))
-    );
-  });
+  test("also reads again the course on show, without a marker: it is a hint that the view moved, not a write of this page's", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", noCourses)
+          .send(Message.ChangedSubscribeStudentId({ value: "ann" }))
+          .send(Message.ChangedSubscribeCourseId({ value: "math" }))
+          .send(Message.SubmittedSubscribe())
+          // a write, read back with its marker
+          .resolve(SubscribeStudent, Message.SucceededSubscribe({ studentId: "ann", courseId: "math", outcome: { status: "CREATED", reason: null, marker: "1:2" } }))
+          .loaded("course", math)
+          .loaded("courses", noCourses);
+        expect(reading(s)["course"]).toMatchObject({ consistentWith: "1:2" });
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        expect(reading(s)["course"]).toMatchObject({ courseId: "math", consistentWith: null, eventual: false });
+        s.loaded("course", math).loaded("courses", noCourses);
+      })
+    ));
 
-  test("does not read a course the user has not looked up", () => {
-    Story.story(
-      update,
-      Story.given<Model>({ ...start, lookupCourseId: "typed-but-not-submitted" }),
-      Story.message(Message.ReceivedSeatMapPing()),
-      Story.Command.expectExact(FetchCourses({ q: "", after: null, append: false, consistentWith: null })),
-      Story.Command.resolve(FetchCourses, noCourses)
-    );
-  });
+  test("does not read a course the user has not looked up", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", noCourses).send(Message.ChangedLookupCourseId({ value: "typed-but-not-submitted" }));
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).loaded("courses", noCourses);
+        expect(Object.keys(reading(s))).toEqual(["courses"]);
+      })
+    ));
 
-  test("losing the feed is shown, and nothing is read", () => {
-    Story.story(
-      update,
-      Story.given<Model>({ ...start, feed: "live" }),
-      Story.message(Message.LostSeatMapFeed()),
-      Story.model((m: Model) => expect(m.feed).toBe("reconnecting")),
-      Story.Command.expectNone()
-    );
-  });
+  test("while something is being read, waits: a write's read-back is not replaced, and the pings become one read after it", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", noCourses)
+          .send(Message.ChangedSubscribeStudentId({ value: "ann" }))
+          .send(Message.ChangedSubscribeCourseId({ value: "math" }))
+          .send(Message.SubmittedSubscribe())
+          .resolve(SubscribeStudent, Message.SucceededSubscribe({ studentId: "ann", courseId: "math", outcome: { status: "CREATED", reason: null, marker: "1:2" } }))
+          .keepPending("course")
+          .keepPending("courses");
+        const readBack = reading(s);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        expect(reading(s)).toEqual(readBack);
+        s.loaded("courses", noCourses);
+        expect(reading(s)).toEqual(readBack);
+        s.loaded("course", math);
+        expect(reading(s)["course"]).toMatchObject({ courseId: "math", consistentWith: null });
+        expect(s.model.owed).toBe(false);
+        const after = reading(s);
+        s.loaded("course", math).loaded("courses", noCourses);
+        expect(reading(s)).toEqual(after);
+      })
+    ));
+
+  test("while More is being read, waits for the page it asked for, then reads again", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", [{ items: [math], next: "math" }]).send(Message.ClickedMoreCourses()).keepPending("courses");
+        const before = reading(s);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing());
+        expect(reading(s)).toEqual(before);
+        s.loadedMore("courses", { items: [], next: null });
+        expect(reading(s)).not.toEqual(before);
+        s.loaded("courses", noCourses);
+      })
+    ));
+
+  test("losing the feed is shown, and nothing is read", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", noCourses).subscription("seatMapFeed", Message.ReceivedSeatMapPing()).loaded("courses", noCourses);
+        const before = reading(s);
+        s.subscription("seatMapFeed", Message.LostSeatMapFeed());
+        expect(s.model.feed).toBe("reconnecting");
+        expect(reading(s)).toEqual(before);
+        s.expectNone();
+      })
+    ));
 
   test("the page says whether it is live", () => {
     expect(feedNote("live")).toContain("Live");
@@ -62,17 +120,67 @@ describe("a ping from the feed", () => {
 });
 
 describe("the page, with the feed", () => {
-  test("shows the connection state, and a ping from another tab refreshes the list", () => {
-    Scene.scene(
-      { update, view },
-      Scene.given<Model>(start),
-      Scene.expect(Scene.text("Connecting for live updates...")).toExist(),
-      Scene.Subscription.emit(Message.ReceivedSeatMapPing()),
-      Scene.Command.resolve(FetchCourses, Message.SucceededFetchCourses({ items: [{ ...math }], next: null, append: false })),
-      Scene.expect(Scene.text("Live: the list updates when anyone's write reaches the seat map.")).toExist(),
-      Scene.expect(Scene.text("math: 2 of 3 seats left")).toExist()
-    );
-  });
+  test("shows the connection state, and a ping from another tab refreshes the list", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(CourseEnrolment, {});
+        s.loaded("courses", noCourses);
+        s.expect(Locator.text("Connecting for live updates...")).toExist();
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).loaded("courses", [{ items: [math], next: null }]);
+        s.expect(Locator.text("Live: the list updates when anyone's write reaches the seat map.")).toExist();
+        s.expect(Locator.text("math: 2 of 3 seats left")).toExist();
+      })
+    ));
+});
+
+describe("what is on screen while it is read again", () => {
+  const lookupSection = HtmlLocator.role("region", { name: "Look a course up" });
+  test("a ping leaves the list's end, or its More button, as it was", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(CourseEnrolment, {});
+        const list = HtmlLocator.role("region", { name: "Courses" });
+        const more = Locator.inside(list, Locator.text("More"));
+        const loading = Locator.inside(list, Locator.text("Loading..."));
+        s.loaded("courses", [{ items: [math], next: null }]);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).expect(loading).toBeAbsent().expect(more).toBeAbsent();
+        s.loaded("courses", [{ items: [math], next: "math" }]).expect(more).toExist();
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).expect(more).toExist().expect(loading).toBeAbsent();
+        s.loaded("courses", [{ items: [math], next: null }]).expect(more).toBeAbsent();
+        // the button's own loading is still said
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).loaded("courses", [{ items: [math], next: "math" }]);
+        s.click(HtmlLocator.role("button", { name: "More" })).expect(loading).toExist().loadedMore("courses", { items: [], next: null });
+      })
+    ));
+
+  test("a filter is another list: a More asked for the one before it is forgotten", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* Story.make(CourseEnrolment, {});
+        s.loaded("courses", [{ items: [math], next: "math" }]).subscription("seatMapFeed", Message.ReceivedSeatMapPing()).keepPending("courses");
+        s.send(Message.ClickedMoreCourses());
+        expect(s.model.moreOwed).toBe(true);
+        s.send(Message.SubmittedCourseFilter()).loaded("courses", [{ items: [math], next: "math" }]);
+        expect(s.loadingMore).toEqual([]);
+      })
+    ));
+
+  test("a ping keeps the course; a lookup, or a write's read-back of the same course, does not", () =>
+    run(
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(CourseEnrolment, {});
+        const onShow = Locator.inside(lookupSection, Locator.text("math: 2 of 3 seats left (1 subscribed)"));
+        const working = Locator.inside(lookupSection, Locator.text("Working..."));
+        const lookUp = () => s.type(HtmlLocator.label("Lookup course id"), "math").submit(HtmlLocator.role("form", { name: "Lookup form" }));
+        s.loaded("courses", noCourses);
+        lookUp().loaded("course", math);
+        s.subscription("seatMapFeed", Message.ReceivedSeatMapPing()).expect(onShow).toExist().loaded("courses", noCourses).loaded("course", math);
+        lookUp().expect(working).toExist().expect(onShow).toBeAbsent().loaded("course", math);
+        s.type(HtmlLocator.label("Student id"), "ann").type(HtmlLocator.label("Course"), "math").submit(HtmlLocator.role("form", { name: "Subscribe form" }));
+        s.resolve(SubscribeStudent, Message.SucceededSubscribe({ studentId: "ann", courseId: "math", outcome: { status: "CREATED", reason: null, marker: "1:2" } }));
+        s.expect(working).toExist().expect(onShow).toBeAbsent().loaded("courses", noCourses).loaded("course", math);
+      })
+    ));
 });
 
 describe("the backoff", () => {
@@ -95,7 +203,7 @@ describe("reconnecting", () => {
     });
     return { open, opened: () => n };
   };
-  const run = (plan: ReadonlyArray<{ pings: number; fail?: boolean }>, take: number) => {
+  const collect = (plan: ReadonlyArray<{ pings: number; fail?: boolean }>, take: number) => {
     const delays: Array<number> = [];
     const c = connections(plan);
     const stream = reconnecting(c.open, () => "ping", () => "lost", (failures) => {
@@ -106,19 +214,19 @@ describe("reconnecting", () => {
   };
 
   test("a connection that ends is reported as lost and opened again", async () => {
-    const { out, opened } = await run([{ pings: 2 }, { pings: 1 }], 6);
+    const { out, opened } = await collect([{ pings: 2 }, { pings: 1 }], 6);
     expect(out).toEqual(["ping", "ping", "lost", "ping", "lost", "lost"]);
     expect(opened).toBeGreaterThanOrEqual(3);
   });
 
   test("a failing connection is treated like one that ended", async () => {
-    const { out } = await run([{ pings: 1, fail: true }, { pings: 1 }], 5);
+    const { out } = await collect([{ pings: 1, fail: true }, { pings: 1 }], 5);
     expect(out).toEqual(["ping", "lost", "ping", "lost", "lost"]);
   });
 
   test("failures in a row count up; a ping resets the count", async () => {
     // connections 1 and 2 deliver nothing, 3 delivers a ping and ends, 4 and 5 deliver nothing
-    const { delays } = await run([{ pings: 0 }, { pings: 0 }, { pings: 1 }, { pings: 0 }, { pings: 0 }], 9);
+    const { delays } = await collect([{ pings: 0 }, { pings: 0 }, { pings: 1 }, { pings: 0 }, { pings: 0 }], 9);
     expect(delays.slice(0, 5)).toEqual([1, 2, 1, 1, 2]);
   });
 });

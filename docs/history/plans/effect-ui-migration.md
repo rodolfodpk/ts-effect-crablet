@@ -1,6 +1,6 @@
 # Plan: move the three pages from Foldkit 0.x to Effect UI
 
-**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phases 0 (Effect 4.2.0), 1 (the spike), 2 (`tools/chaos-ui`) and 3 (`tools/processors-admin-ui`) done; phase 4 next.
+**Status:** accepted (2026-12-02): the four decisions below were taken as recommended. Phases 0 (Effect 4.2.0), 1 (the spike), 2 (`tools/chaos-ui`), 3 (`tools/processors-admin-ui`) and 4 (`examples/course-enrolment-ui`, tutorial step 5) done; phase 5 next.
 
 ## Context
 
@@ -88,7 +88,7 @@ with the same cases. Foldkit removed from its `package.json`.
 The processors list and the event pages become queries; auto refresh a refetch interval that pauses during an action; Pause / Resume / Reset Commands that
 invalidate the list. `problems.test.ts` and `api-base-url.test.ts` kept (they test `api.ts`, which barely changes). The integration test per decision 2.
 
-### 4. `examples/course-enrolment-ui` and tutorial step 5 (1.5 days)
+### 4. `examples/course-enrolment-ui` and tutorial step 5 (1.5 days) - DONE, see "Results"
 The course list and the lookup become queries, the SSE feed a stream query that invalidates them (debounced, reconnecting, the feed state still shown);
 define and subscribe `Command.Service`s; the marker read after a write and the "just written, the seat map has not caught up" message kept (they are the
 point of the page); `Validation` for the forms. Then `docs/tutorial/05-a-page-that-uses-it.md` rewritten on the new code (its tested blocks and the sync test
@@ -204,3 +204,55 @@ No blocker: phase 2 can start.
   - Pause showed its notice and the list re-read itself to "1 paused"; Resume brought it back;
   - the Events tab; after a wallet was opened out of band, Search with the same filter showed the 4 new events;
   - no console error.
+
+### Phase 4, `examples/course-enrolment-ui` and tutorial step 5 (2026-12-02)
+- **Two reads, two writes, one feed.**
+  - `ListCourses` is a `Query.InfiniteService` (More is `$.loadMore`); `GetCourse` is a query, off until something is looked up.
+  - `DefineCourse` and `SubscribeStudent` are `Command.Service`s that end in a Succeeded or Failed message, as before. They invalidate nothing.
+  - The live feed is a `SeatMapFeed` service (its Layer captures the HTTP client and keeps `reconnecting(seatMapChanges())` with the 150 ms debounce), read
+    by a Subscription that sends `ReceivedSeatMapPing` / `LostSeatMapFeed`. A test gives the page a quiet feed of its own.
+  - `AsyncData`, the Fetch Commands and their messages are gone; the Model holds each query's args, and the writes' results as `Idle | Working | Done | Failed`.
+- **A read is driven by its args, not by invalidation (the plan said a ping would invalidate).** Each query's args carry the consistency (`consistentWith`,
+  `eventual`) and a read number. After a write, `update` sets them to the write's marker (or `latest`, or `eventual` with the box unticked), so the
+  read-back is the marker read it always was. A ping sets them to a plain read with a new number. Invalidation would have read again with the current args,
+  which may carry a write's marker or `eventual`; the page's rule is that a ping is a hint and reads without either. The read number also makes looking the
+  same course up again, or applying the same filter again, a new read instead of the cached answer.
+- **"Not in the seat map yet" stays**, now worked out in the view (`lookupProblem`) from the query's error and `justWrote`.
+- **Behaviour that changed, small:**
+  - a ping now also re-reads a lookup that failed (the old page re-read only one that succeeded), so "not caught up yet" corrects itself once the seat
+    map has the write; the tutorial's "things to try" says so;
+  - a list read again keeps the old list on screen until the new one arrives (the framework's default), where the old page showed "Loading courses...";
+  - a lookup, or a write's read-back, shows "Working..." and never the course before it;
+  - "More" reads with the same consistency as the first page (the old page sent none).
+- **Corrected after a code review: a ping waits for what is being read.** Changing a query's args abandons the read in flight, so pings faster than the reads
+  left none to finish, a ping during a write's read-back replaced it with a read without the marker while the page still said "with this write's marker",
+  and (with `dropPrevious`) the course turned to "Working..." at each ping. Invalidating, as the plan had it, would not have helped: it restarts a read in
+  flight too. A ping that finds something being read now sets `owed`, and each query's `onChange` (`SettledRead`) does the one read owed once nothing is
+  in flight. `refreshing` (a ping asked for this read) keeps the course on screen. Reads numbered by args are entries of their own, so
+  `idleTimeToLive` is 0. The tests had a quiet feed, which could not show this; `test/pings.test.ts` plays the page with a feed faster than its reads.
+- **Found in Chrome, then fixed: "Loading..." flickered under the list at each ping.** A list kept on screen while its args change says its next page is
+  loading, whether or not it has one. The page remembers whether it had one (`hasMore`) and shows that. A "More" clicked meanwhile would have been dropped
+  (nothing is held at the new args yet), so it is remembered (`moreOwed`) and asked for before a ping's read.
+- **Validation:** `Validation.make` with `isEmpty: isBlank`, so whitespace alone is "Required." as before; `mode: "onChange"` shows a field's result once
+  it was edited, every field after a tried submit.
+- **`R` is pinned** in `test/requirements.types.ts`: the bare page needs `ListCourses | GetCourse | DefineCourse | SubscribeStudent | SeatMapFeed`; once
+  provided, only `HttpClient`; the `@ts-expect-error` (the feed is a requirement of its own) bites.
+- **Unit tests: 49 runs became 47.** Stories and scenes on the real page; the backoff and `reconnecting` tests are unchanged. Gone: two that checked the
+  shape of `init`'s Commands and a success replacing a failure (now the query's). Each of eleven deliberate breaks fails a test (the marker dropped, a ping
+  that reads nothing or skips the course, no "not in the seat map yet", whitespace accepted, untrimmed filter or id, no `dropPrevious`, a lost feed
+  ignored, a click that opens nothing, the same filter answered from the cache); the last two needed a test each, added.
+- **Integration test (decision 2): the driver is gone**, `HtmlPlay` plays the page against the real course app: ten tests, as before. A call-level
+  check replaces the old "run the Command by hand" one (the client refuses capacity 0, naming the field). The two-tab test runs the real feed, and tab A
+  writes through the client. The others use the quiet feed, because a ping would re-read what they look at.
+- **Tutorial step 5** rewritten on the new code: Effect UI in place of Foldkit, reads as queries, the `#play` region in place of `#driver`; the sync test
+  passes. `docs/tutorial/README.md` names Effect UI.
+- **Type escapes:** test 18 → 1, src unchanged (1).
+- **Dependencies:** `foldkit` and `@effect/platform-browser` removed. This was the last page on Foldkit, so `bun.lock` has no `foldkit` left.
+- **Build:** 407 kB (141 kB gzip). No `node:` import (only Effect's guarded `getBuiltinModule` probe).
+- **In Chrome**, against the course app on a throwaway Postgres (view held back 400 ms):
+  - defined `math` (1 seat): read back with the marker, in the list and the lookup; `ann` subscribed (0 of 1 left); `bob` refused, "full";
+  - box unticked, defined `physics`: "may be stale", then the lookup right once the feed pinged;
+  - a second tab got `art` in its list without a reload;
+  - spaces only: "Required." under both fields;
+  - no console error from the page.
+

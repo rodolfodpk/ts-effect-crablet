@@ -3,11 +3,11 @@
 // Everything about the wire format comes from the API definition the server serves (course-enrolment-app/CourseApi):
 // the routes, the request and response Schemas, and for every command the exact set of problems it can answer with. The
 // derived client is typed per command from that definition, so this file keeps no copy of any of it and needs no cast.
-// It imports no foldkit, so tests and the end-to-end check can use it.
+// It imports nothing of the page's framework, so tests and the end-to-end check can use it on their own.
 import { Duration, Effect, Ref, Schema, Stream } from "effect";
 import { HttpApiClient } from "effect/http-api";
 import { matchDomainProblem, type OtherErrorsOf } from "@crablet/commands-http/ClientErrors";
-import { COURSE_SEATS_VIEW, CourseResponse, makeCourseApi } from "course-enrolment-app/CourseApi";
+import { COURSE_SEATS_VIEW, CoursePage, CourseResponse, makeCourseApi } from "course-enrolment-app/CourseApi";
 
 // #region client
 // Where the API is. Unset: relative URLs, which works when the page and the API share an origin (the Vite dev proxy does that, and so
@@ -190,4 +190,5 @@ const problemFromOtherError = (error: OtherErrorsOf<CallError>): Problem => {
 };
 // #endregion problems
 
-export { CourseResponse };
+export { CoursePage, CourseResponse };
+export type CourseResponse = typeof CourseResponse.Type;
