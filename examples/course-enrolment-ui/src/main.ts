@@ -6,7 +6,7 @@
 import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import { AsyncResult } from "effect/reactivity";
-import { Command, Head, Query, Subscription, UiSchema, Validation } from "effect/ui";
+import { Command, Component, Head, Query, Subscription, UiSchema, Validation } from "effect/ui";
 import type { View } from "effect/ui";
 import { Html } from "effect/ui/html";
 import {
@@ -169,7 +169,7 @@ export class GetCourse extends Query.Service<GetCourse>()("courses/GetCourse", {
 }
 
 // WRITES: Commands. Each runs one call and ends in a Succeeded or a Failed Message: a refusal is a `Problem` the update matches on, not an exception.
-// They invalidate nothing: what a write is read back with (its marker) is only known from its answer, so `update` asks for that read.
+// The writes invalidate nothing: what a write is read back with (its marker) is only known from its answer, so `update` asks for that read.
 
 export class DefineCourse extends Command.Service<DefineCourse>()("courses/DefineCourse", {
   args: { courseId: Schema.String, capacity: Schema.Int },
@@ -210,6 +210,11 @@ export class SubscribeStudent extends Command.Service<SubscribeStudent>()("cours
   );
 }
 // #endregion command
+
+// A ping calls nothing itself: it asks for the list to be read again, as many pages of it as are on screen.
+export class RereadCourses extends Command.Service<RereadCourses>()("courses/RereadCourses", { invalidates: () => [ListCourses] }) {
+  static readonly layer = this.toLayer(() => Effect.succeed(Component.noop));
+}
 
 // THE LIVE FEED: a service, so a test can give the page its own.
 
@@ -437,8 +442,15 @@ const page = (h: H, model: Model, courses: Courses, course: Course) => {
 // would never finish, and a write's read-back would be replaced by one without its marker.
 const busy = (courses: Courses, course: Course): boolean => courses.waiting || course.waiting || (AsyncResult.isSuccess(courses) && courses.value.more._tag === "Loading");
 
-// What a ping asks for: the list and the course, read again without a marker (it is not a write of this page's).
-const refresh = (model: Model): Model => ({ ...readAgain(model, plain), refreshing: true, owed: false });
+// Whether the list is read without asking anything of the seat map, which is how a ping reads it.
+const listIsPlain = ({ courses: { args } }: Model): boolean => args.consistentWith === null && !args.eventual;
+
+// What a ping asks for: the list and the course, read again without a marker (it is not a write of this page's). A list already read that way keeps its
+// args, and so its pages: the caller runs `RereadCourses`. One that was a write's read-back (from its first page) gets plain args.
+const refresh = (model: Model): Model => {
+  const again = readAgain(model, plain);
+  return { ...again, courses: listIsPlain(model) ? model.courses : again.courses, refreshing: true, owed: false };
+};
 
 // A new read of the list (under the filter in effect, from its first page) and, if one is on show, of the course: the seat map moved.
 const readAgain = (model: Model, consistency: Consistency): Model => {
@@ -486,7 +498,7 @@ export const initialModel: Model = {
   subscribe: { form: SubscribeForm.init({ studentId: "", courseId: "" }), result: { _tag: "Idle" } }
 };
 
-// THE PAGE, with what it needs still open: its two queries, its two Commands and the live feed. `entry.ts` provides them.
+// THE PAGE, with what it needs still open: its two queries, its three Commands and the live feed. `entry.ts` provides them.
 export const CourseEnrolment = Html.component({
   name: "CourseEnrolment",
   model: Model,
@@ -500,13 +512,18 @@ export const CourseEnrolment = Html.component({
   update: {
     // The seat map moved: read again what the page shows from it. A write made in another tab shows up here without a reload. It is a hint, not
     // data, so the page asks the API, without a marker (it is not a write of this page's).
-    ReceivedSeatMapPing: ($) => ({ ...(busy($.queries.courses, $.queries.course) ? { ...$.model, owed: true } : refresh($.model)), feed: "live" as const }),
+    ReceivedSeatMapPing: ($) => {
+      const model: Model = { ...$.model, feed: "live" };
+      if (busy($.queries.courses, $.queries.course)) return { ...model, owed: true };
+      return listIsPlain(model) ? $.set(refresh(model)).run(RereadCourses.make()) : refresh(model);
+    },
     SettledRead: ($) => {
       const { courses, course } = $.queries;
       const model = AsyncResult.isSuccess(courses) && !courses.waiting ? { ...$.model, hasMore: courses.value.more._tag !== "End" } : $.model;
       // The page asked for comes before a ping's read (which waits for it).
       if (model.moreOwed && !courses.waiting) return $.set({ ...model, moreOwed: false }).loadMore("courses");
-      return model.owed && !busy(courses, course) ? refresh(model) : model;
+      if (!model.owed || busy(courses, course)) return model;
+      return listIsPlain(model) ? $.set(refresh(model)).run(RereadCourses.make()) : refresh(model);
     },
     LostSeatMapFeed: ($) => $.evolve({ feed: "reconnecting" }),
 

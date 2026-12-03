@@ -267,3 +267,9 @@ No blocker: phase 2 can start.
 - **ADR-0058**, "The pages are built with Effect UI": why, the unstable API accepted, decisions 1 to 3, and Validation for the forms. The kit is used
   nowhere: the one candidate (the chaos page's confirm step) stayed a Model flag.
 
+### After the migration: a ping keeps the list's pages (2026-12-03)
+- A ping changed the list's args, so the pages loaded with "More" were gone at the next ping (as on the old page). It now runs `RereadCourses`, a Command
+  that invalidates `ListCourses`, which reads again as many pages as are held and swaps them in together. It keeps the args, so it may only do so when
+  they are plain; a list that is a write's read-back gets plain args, as before.
+- Still from the first page: a write's read-back (its marker changes the args) and the first ping after one.
+- The cost: a ping with N pages open is N requests, one after the other.
