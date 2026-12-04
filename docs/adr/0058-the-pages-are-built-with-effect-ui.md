@@ -42,6 +42,8 @@ The pages are written with Effect UI, in the framework's own idiom:
    scheduler, so each check is retried until it holds.
 3. **The kit (`effect/ui/kit`) only where it replaces code we wrote.** The pages are examples of Crablet's API, not of the kit. None uses it today: the
    one candidate, the chaos page's confirm step, stayed a Model flag as small as the kit's dialog would have been.
+   - Components come only from Effect's official library, `effect/ui` and its kit (the maintainer's decision, 2026-12-03): no third-party component
+     library, and no Foldkit.
 4. **Forms use `Validation`**, with the field rules as before; a field that holds only whitespace is empty (`isEmpty`).
 
 ## Consequences
