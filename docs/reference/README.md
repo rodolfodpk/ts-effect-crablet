@@ -2,17 +2,9 @@
 
 *Reference · developers and operators · none · look up*
 
-Tables to look things up in. To learn the ideas, read the [concept pages](../README.md#concepts-understand-the-ideas) instead.
-
-| Page | What is in it |
-|---|---|
-| [Commands and models](./commands.md) | `defineCommand` options, what `decide` returns, error kinds and their HTTP statuses, `defineModel`, `defineEvent`. |
-| [Views](./views.md) | `defineView` operations, `viewTable` column types, processor settings. |
-| [HTTP](./http.md) | Endpoints, command answers by status, read-consistency parameters and settings. |
-| [Configuration](./configuration.md) | `Crablet.layer` options, the wallet's environment variables and health endpoints. |
-| [Metrics and spans](./metrics.md) | Every metric and span the packages record. |
-| [Database tables](./tables.md) | The tables the framework owns. |
-| [Glossary](./glossary.md) | Every word the documents use. |
+Tables to look things up in. The reference pages are listed in the [documentation map](../README.md#reference-look-things-up); to learn the
+ideas, read the [concept pages](../README.md#concepts-understand-the-ideas) instead. This page holds what no other page does: where the public API
+ends, every package, and how to build and test.
 
 ## Public API and plumbing
 

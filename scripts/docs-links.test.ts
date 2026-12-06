@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
-const root = path.resolve(import.meta.dir, "../../..");
+const root = path.resolve(import.meta.dir, "..");
 const skip = new Set(["node_modules", ".git", "dist", "coverage", ".idea", ".claude"]);
 
 const walk = (dir: string): ReadonlyArray<string> =>

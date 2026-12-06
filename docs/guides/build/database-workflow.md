@@ -2,9 +2,9 @@
 
 *Guide · developers changing the schema · [Add a view](add-a-view.md) · 10 minutes*
 
-From a schema change to a view that still works: write the migration, change what the code declares about the table, and let the tests find any disagreement. Crablet takes any `sql`, so none of this is required by the libraries; this is how the examples do it.
+[← All guides](../../README.md#build-tasks-while-writing-an-application)
 
-[← Task guides](../README.md)
+From a schema change to a view that still works: write the migration, change what the code declares about the table, and let the tests find any disagreement. Crablet takes any `sql`, so none of this is required by the libraries; this is how the examples do it.
 
 ## The loop
 

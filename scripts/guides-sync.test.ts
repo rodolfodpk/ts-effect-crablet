@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-const root = path.resolve(import.meta.dir, "../../..");
+const root = path.resolve(import.meta.dir, "..");
 const guides = (readdirSync(path.join(root, "docs/guides"), { recursive: true }) as Array<string>)
   .filter((f) => f.endsWith(".md"))
   .sort()

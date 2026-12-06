@@ -2,13 +2,13 @@
 
 *Guide · developers · [Add an automation](add-an-automation.md) done · 15 minutes*
 
+[← All guides](../../README.md#build-tasks-while-writing-an-application)
+
 Sometimes something should happen only once several other things have: a course starts when it has a teacher, a room and three students, and
 those arrive in any order, from different commands. In [Enterprise Integration Patterns](https://www.enterpriseintegrationpatterns.com/) this is an
 **Aggregator**. An Aggregator usually keeps the groups it has started in a store of its own. Here it needs none: the events are already in the log, and
 a **model** folds them. So there is nothing new to configure: a model, a command and an automation make one, and a view shows what each group is still
 missing. The example is the course app's course start.
-
-[← Task guides](../README.md)
 
 ## The Aggregator, part by part
 
