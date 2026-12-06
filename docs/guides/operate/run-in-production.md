@@ -25,13 +25,13 @@ leaves the database as it was. `migrateIfFresh(conn, app)` does the same only wh
 existing database you apply only the files it has not had, in order, with your own deployment tooling. A database created before the files were consolidated (V1 to V19)
 cannot be upgraded to them and is recreated ([ADR-0047](../../adr/0047-the-migrations-are-the-schemas-shape.md)).
 
-**Instances that start together take turns.** Five instances starting at once on an empty database used to race: some failed with `relation ... already exists`, and which ones changed from run to run ([the kind lab](../../history/plans/kind-lab.md)).
-Since 2026-11-27 `migrateIfFresh` takes a transaction-level advisory lock before it looks: the first applies the schema, the others wait and find it
-(a test starts six at once). That makes a start-up migration safe for a fresh database, nothing more: it still records nothing and cannot upgrade one.
-For production, still run the schema from **one pre-deploy job** and start the application with the migration off (the wallet: `WALLET_MIGRATE=off`),
-so a long or failing migration is a failed deploy and not pods that do not start. A migration tool with a history table and a lock removes the race: the files here already follow
-Flyway's naming (the framework's are V1 to V7, so number your own from V100 and keep the range below 100 for the framework), and Flyway 13.10.0 applied both sets, in order, from five pods at once, three times out of three, on Postgres 18.6, when the framework's files were V1 to V14
-(`examples/wallet-example-app/Dockerfile.migrations`). An existing database needs a baseline so the tool accepts the versions it already has; that was not tried.
+**Instances that start together take turns.** `migrateIfFresh` takes a transaction-level advisory lock before it looks, so when several start at once
+on an empty database the first applies the schema and the others wait and find it (a test starts six at once). That makes a start-up migration safe for a
+fresh database, nothing more: it still records nothing and cannot upgrade one.
+
+**In production, apply the schema from one pre-deploy job** and start the application with the migration off (the wallet: `WALLET_MIGRATE=off`), so a long
+or failing migration is a failed deploy and not pods that do not start. A migration tool with a history table and a lock (Flyway) can apply the files:
+they follow its naming, with the framework's numbered V1 to V7 and yours from V100 ([Why](#why-a-pre-deploy-job)).
 
 ## 2. One layer for the connection
 
@@ -271,3 +271,11 @@ Postgres. The schema is then applied by one job, not by the pods (`WALLET_MIGRAT
 
 Run the wallet's [`verify-events.ts`](../../../examples/wallet-example-app/scripts/verify-events.ts) against a copy of production data; it exits with 1 if any stored event can no longer be
 read ([Evolving events](../build/evolving-events.md)). Then see [Monitor it](monitor-it.md).
+
+## Why a pre-deploy job
+
+Before the lock, five instances starting at once on an empty database raced: some failed with `relation ... already exists`, and which ones changed from
+run to run ([the kind lab](../../history/plans/kind-lab.md)). The lock fixes the race, but a start-up migration still cannot tell what an existing
+database has had, and a slow one holds every pod back. Flyway 13.10.0 applied both sets of files, in order, from five pods at once, three times out of
+three, on Postgres 18.6, when the framework's files were V1 to V14 (`examples/wallet-example-app/Dockerfile.migrations`). An existing database needs a
+baseline so the tool accepts the versions it already has; that was not tried.

@@ -7,16 +7,15 @@ import { COURSE_SEATS_VIEW } from "../../CourseApi.ts";
 export { COURSE_SEATS_VIEW };
 
 // #region projector
-// The table, as the migration (db/migration/V100, V101) made it. `checkViewTables` compares this declaration with the migrated database (test/integration/course-seats-table.test.ts), so a column a migration renames fails a test.
+// The table, as the migrations (db/migration/V100, V101) made it. A test compares the two (`checkViewTables`), so a column a migration renames fails there.
 export const courseSeatsTable = viewTable("course_seats_view", {
   key: { course_id: text() },
   columns: { capacity: integer(), subscribers: integer().default(0) }
 });
 
-// Seats per course: what each event does to the table, and nothing else. The handlers are pure (the decoded event in, operations out); the framework reads each payload through the event's own definition
-// (a payload it cannot read fails the batch with a typed `EventDecodingError`, never projected wrongly), runs the operations on the `sql` of the view's cursor, and listens to the event types of the handlers
-// below (CourseDefined, StudentSubscribed and SubscriptionReleased). `DefineCourse` refuses a second definition, and the insert also keeps the first capacity (`ignore`); a subscription ADDS one and a release takes one away, never copying a total.
-// An event delivered twice is applied once, but not here: the batch and the view's cursor commit in one transaction (ADR-0023), so the processor guarantees it.
+// Seats per course: what each event does to the table. The handlers are pure (the decoded event in, operations out), and the view listens to their event types.
+// A subscription adds one and a release takes one away, never copying a total, so the order the events arrive in does not matter; `ignore` keeps the first capacity.
+// An event delivered twice is applied once: the batch and the view's cursor commit in one transaction (ADR-0023).
 export const CourseSeatsView = defineView(COURSE_SEATS_VIEW, { tables: [courseSeatsTable] })
   .on(CourseDefined, (d) => courseSeatsTable.insert({ course_id: d.courseId, capacity: d.capacity }, { onConflict: "ignore" }))
   .on(StudentSubscribed, (d) => courseSeatsTable.update({ course_id: d.courseId }, { add: { subscribers: 1 } }))

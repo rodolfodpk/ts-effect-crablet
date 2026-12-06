@@ -4,21 +4,22 @@
 
 [← All guides](../../README.md#build-tasks-while-writing-an-application)
 
-A view is a table kept up to date from events by a **projector**. It updates asynchronously. Delivery is at-least-once ([views and delivery](../../concepts/views-and-delivery.md)),
-but a projector's writes commit in the same transaction as the view's cursor, so a batch handled twice is applied once, **as long as the writes go through the `sql` the
-projector is given** ([ADR-0023](../../adr/0023-view-batch-and-cursor-in-one-transaction.md)). A projector that writes anywhere else (another database, a service) must still be
-**idempotent**. The example is the course app's seat counter.
+A view is a table kept up to date from events by a **projector**, a moment after each write. The example is the course app's seat counter. Two rules keep
+a view right:
 
-**Apply the change an event carries, not a total it recorded.** A commutative command (the wallet's deposit) does not wait for other deposits, so the balance it writes into its event is the balance it saw when it decided, and
-a deposit that committed in between makes it stale (the kind lab counted 2,916 of 38,747 deposits that way in a two-hour soak, and 0 of 34,479 debits). A view that copies that number loses money; one that adds the amount
-(`balance = balance + amount`) is right in any order. The wallet's balance view did copy it at first, and the kind lab's consistency check found 22 to 28 wallets wrong. For the same reason a `set` on a row that commuting events also write keeps the last one *delivered*: delivery follows causality, not the order unrelated commands decided in ([ordering](../../concepts/views-and-delivery.md#ordering)).
+- **Write through the `sql` the projector is given.** Delivery is at-least-once ([views and delivery](../../concepts/views-and-delivery.md)), but those
+  writes commit in the same transaction as the view's cursor, so a batch delivered twice is applied once
+  ([ADR-0023](../../adr/0023-view-batch-and-cursor-in-one-transaction.md)). A projector that writes anywhere else (another database, a service) must be
+  **idempotent** itself.
+- **Apply the change an event carries, never a total it recorded:** `balance = balance + amount`, not the balance written in the event. Adding is right in
+  any order; a recorded total can be stale ([why](#why-add-never-copy)). For the same reason a `set` on a row that such events also write keeps the last
+  one *delivered*, not the last one decided ([ordering](../../concepts/views-and-delivery.md#ordering)).
 
 ## 1. Create the table
 
 A migration of your own, numbered from `V100` so it cannot clash with the framework's: [`V100__course_seats_view.sql`](../../../examples/course-enrolment-app/db/migration/V100__course_seats_view.sql). List the file in
 `appMigrationFiles` in [`migrate.ts`](../../../examples/course-enrolment-app/src/migrate.ts). The table does not need a column for "the last event applied": the batch and the view's cursor commit together, so the processor
-applies each batch once ([V101](../../../examples/course-enrolment-app/db/migration/V101__course_seats_drop_last_position.sql) dropped the one this example used to keep). A projector that writes outside the given `sql` is the exception ([run it
-in production](../operate/run-in-production.md)).
+applies each batch once. A projector that writes outside the given `sql` is the exception ([run it in production](../operate/run-in-production.md)).
 
 ## 2. Declare the view
 
@@ -28,16 +29,15 @@ fails the batch with a typed `EventDecodingError`, never projected wrongly), run
 
 <!-- file: examples/course-enrolment-app/src/slices/course-seats/CourseSeatsViewProjector.ts#projector -->
 ```ts
-// The table, as the migration (db/migration/V100, V101) made it. `checkViewTables` compares this declaration with the migrated database (test/integration/course-seats-table.test.ts), so a column a migration renames fails a test.
+// The table, as the migrations (db/migration/V100, V101) made it. A test compares the two (`checkViewTables`), so a column a migration renames fails there.
 export const courseSeatsTable = viewTable("course_seats_view", {
   key: { course_id: text() },
   columns: { capacity: integer(), subscribers: integer().default(0) }
 });
 
-// Seats per course: what each event does to the table, and nothing else. The handlers are pure (the decoded event in, operations out); the framework reads each payload through the event's own definition
-// (a payload it cannot read fails the batch with a typed `EventDecodingError`, never projected wrongly), runs the operations on the `sql` of the view's cursor, and listens to the event types of the handlers
-// below (CourseDefined, StudentSubscribed and SubscriptionReleased). `DefineCourse` refuses a second definition, and the insert also keeps the first capacity (`ignore`); a subscription ADDS one and a release takes one away, never copying a total.
-// An event delivered twice is applied once, but not here: the batch and the view's cursor commit in one transaction (ADR-0023), so the processor guarantees it.
+// Seats per course: what each event does to the table. The handlers are pure (the decoded event in, operations out), and the view listens to their event types.
+// A subscription adds one and a release takes one away, never copying a total, so the order the events arrive in does not matter; `ignore` keeps the first capacity.
+// An event delivered twice is applied once: the batch and the view's cursor commit in one transaction (ADR-0023).
 export const CourseSeatsView = defineView(COURSE_SEATS_VIEW, { tables: [courseSeatsTable] })
   .on(CourseDefined, (d) => courseSeatsTable.insert({ course_id: d.courseId, capacity: d.capacity }, { onConflict: "ignore" }))
   .on(StudentSubscribed, (d) => courseSeatsTable.update({ course_id: d.courseId }, { add: { subscribers: 1 } }))
@@ -117,3 +117,10 @@ stops it before the connection pool closes; a process that does not run it only 
 
 Reads that must include a write go through a consistent read: [tutorial step 4](../../tutorial/04-read-your-own-writes.md). Full reference for the package:
 [`@crablet/views`](../../../packages/views/README.md).
+
+## Why add, never copy
+
+A command that commutes, such as the wallet's deposit, does not wait for other deposits, so the balance it writes into its event is the one it saw when it
+decided: a deposit that commits in between makes it stale. The wallet's balance view first copied that number, and the
+[kind lab](../../history/plans/kind-lab.md)'s consistency check found 22 to 28 wallets wrong; the view now adds the amount. How often a recorded balance is
+stale, and why a debit's never is: [consistency boundaries](../../concepts/dcb-guide.md).
