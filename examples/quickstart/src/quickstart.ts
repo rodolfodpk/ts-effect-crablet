@@ -1,6 +1,6 @@
 // The README's quick start, runnable: `bun run --cwd examples/quickstart start` (or `node src/quickstart.ts`).
 // It runs the real command pipeline against the in-memory store - no database needed - and prints what happened.
-// The README shows the region below; `packages/commands/test/guides-sync.test.ts` fails if the two differ.
+// The README shows the region below; `scripts/guides-sync.test.ts` fails if the two differ.
 import { Schema } from "effect";
 import { all, byModel, defineCommand, defineEvent, defineModel, DomainError, emit, fail, noop } from "@crablet/commands/Domain";
 import { given } from "@crablet/commands/testing/Scenario";

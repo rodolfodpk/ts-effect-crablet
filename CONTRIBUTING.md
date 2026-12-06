@@ -121,8 +121,8 @@ project before ([the reliability report](docs/history/plans/reliability-and-scal
 
   Applications that teach go in `examples/`; programs for operating or testing them (the chaos lab, the admin page) go in `tools/`.
 - **Code in documents comes from tested files.** A block tagged `<!-- file: path#region -->` must equal the lines between `// #region name` and `// #endregion name` in
-  that file; the sync tests (`guides-sync.test.ts`, `tutorial-sync.test.ts`) fail when they differ. Edit the source file, then paste the same lines into the document. Every TypeScript block in a guide or the README is tagged; a short sketch that is not a file is marked `<!-- excerpt -->` on the line before it.
-- **Links are checked.** `docs-links.test.ts` fails on a broken relative link, a broken `#anchor`, or a documentation path in a source comment that does not exist.
+  that file; the sync tests (`scripts/guides-sync.test.ts`, `tutorial-sync.test.ts`) fail when they differ. Edit the source file, then paste the same lines into the document. Every TypeScript block in a guide or the README is tagged; a short sketch that is not a file is marked `<!-- excerpt -->` on the line before it.
+- **Links are checked.** `scripts/docs-links.test.ts` fails on a broken relative link, a broken `#anchor`, or a documentation path in a source comment that does not exist.
 - **Decisions get a record** when they have a lasting effect on the shape of the code: add `docs/adr/NNNN-title.md` (status, context, decision, consequences) and list it in
   [`docs/adr/README.md`](docs/adr/README.md) under the right heading. One-off findings and gotchas go in the work log, [`docs/history/NOTES.md`](docs/history/NOTES.md), not in a decision record.
 - **Plans are records.** A plan in `docs/history/plans/` is written before the work and kept after it; update its status in [`docs/history/plans/README.md`](docs/history/plans/README.md).
