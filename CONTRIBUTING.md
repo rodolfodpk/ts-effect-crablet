@@ -107,7 +107,7 @@ project before ([the reliability report](docs/history/plans/reliability-and-scal
 
 ## Documentation
 
-- **Where a new page goes.** Each folder under `docs/` is one kind of document; put a page where a reader would look for it, and list it in [`docs/README.md`](docs/README.md):
+- **Where a new page goes.** Each folder under `docs/` is one kind of document; put a page where a reader would look for it, and list it in [`docs/README.md`](docs/README.md), the one map (the folder indexes point to it; `scripts/docs-index.test.ts` fails when a guide, concept or reference page is missing from it):
 
   | Folder | Kind | A page here... |
   |---|---|---|

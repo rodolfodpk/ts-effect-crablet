@@ -2,6 +2,8 @@
 
 *Guide · whoever is on call · [failure modes](failure-modes.md) read · one section per alert*
 
+[← All guides](../../README.md#operate-tasks-while-running-it)
+
 One section per alert in [`ops/grafana/alerts.yaml`](../../../ops/grafana/alerts.yaml), in the order a person on call needs: what it means, what to
 check, what to do. The processor actions (pause, resume, reset) are in the admin API ([`@crablet/processors-http`](../../../packages/processors-http/README.md))
 and its page ([`tools/processors-admin-ui`](../../../tools/processors-admin-ui/README.md)).

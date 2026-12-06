@@ -2,6 +2,8 @@
 
 *Guide · developers · [Add an automation](add-an-automation.md) done · 10 minutes*
 
+[← All guides](../../README.md#build-tasks-while-writing-an-application)
+
 Some things should happen because **time passed**, not because something else happened: a seat held for 15 minutes is given back, a subscription
 left unpaid for three days is released, enrolment closes on Friday. A command can set a **deadline** for that: another command to run once a time has
 passed. The deadline is an event in the log, appended with the decision that sets it, and the deadlines processor runs its command when it is due. The
@@ -30,8 +32,6 @@ sequenceDiagram
   end
   D->>P: crablet.DeadlineFired (appended, or noop PAID), and the row is deleted
 ```
-
-[← Task guides](../README.md)
 
 ## 1. Set it with the decision
 

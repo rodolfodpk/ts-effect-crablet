@@ -2,6 +2,8 @@
 
 *Guide · developers whose command's input does not name the thing it decides on · the [tutorial](../../tutorial/README.md) step 1 · 10 minutes*
 
+[← All guides](../../README.md#build-tasks-while-writing-an-application)
+
 Usually the input names what a command decides on: `subscribe` gets a course id and a student id, and loads their models. Sometimes it does not. A library
 member borrows a book with a **card number**, but the loan rules are about the **member** the card belongs to. The member has to be looked up before the
 command can choose its model. That is what `resolve` is for.

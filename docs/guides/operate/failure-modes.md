@@ -2,6 +2,8 @@
 
 *Guide · operators · [background processors](../../concepts/background-processors.md) read · 10 minutes*
 
+[← All guides](../../README.md#operate-tasks-while-running-it)
+
 What happens when something breaks, what you see, and what you do. Each row was observed in the [kind lab](run-the-kind-lab.md) or in the
 [reliability report](../../history/plans/reliability-and-scale-diagnostic.md); the numbers are from a laptop, so take them as an order of magnitude.
 
