@@ -71,12 +71,11 @@ The pool is shared by everything the process does with the database, and part of
 |---|---|
 | a command | one connection for its whole transaction (load the model, decide, append), so a pool of *n* runs at most *n* commands at once |
 | a read, a view projection, a cursor update, the metric samplers | for the length of the statement or transaction |
-| the leader locks of the modules | **one** connection for all of them, held while this process leads any module ([ADR-0046](../../adr/0046-one-lock-session-per-process.md)) |
+| the leader locks of the modules | **one** connection for all of them, held while this process leads any module |
 | every `LISTEN` (the modules' event wake-ups, and view progress for the live feed and reads that wait) | **one** connection for all of them, held for good, on followers too, and **not from the pool**: it is opened with the pool's settings, beside it ([ADR-0046](../../adr/0046-one-lock-session-per-process.md)) |
 
-Measured on the wallet example (three modules, one idle instance against Postgres 18.6) while each lock and each `LISTEN` had a connection of its own: the **leader held 7 connections for good** (3 locks, 3 `LISTEN`
-for events, 1 for view progress) and a **follower held 4** (the `LISTEN`s). With one lock session and one `LISTEN` connection per process (ADR-0046), the same leader holds **2** (1 lock session from the pool, 1
-`LISTEN` connection beside it), and the deadlines processor adds none; a follower holds 1, the `LISTEN` connection. With the default pool of 10 that leaves 9 for work on a leader, and the server sees one connection
+Measured on the wallet example (three modules, one idle instance against Postgres 18.6), a **leader holds 2 connections for good** (1 lock session
+from the pool, 1 `LISTEN` connection beside it), and the deadlines processor adds none; a **follower holds 1**, the `LISTEN` connection. With the default pool of 10 that leaves 9 for work on a leader, and the server sees one connection
 more than the pool. The total stayed at the pool size under load (10 with the default, 16 and 12 when set to those values). Check the counts with `select count(*) from pg_stat_activity` on your own deployment.
 
 So size it as **what is held for good plus the concurrency of work you want**, and count the whole fleet against the server: *instances x (pool + 1)* must stay under `max_connections` (100 on a stock Postgres; on RDS it depends on the
@@ -138,11 +137,11 @@ for the larger append.
 
 ### Wake-ups
 
-Pollers sleep between polls, and a `NOTIFY` wakes them early. Appends do not notify themselves: the event store collects what a transaction appended and sends **one** notification per 50 ms window, **after the commit** (`EventStoreConfig.wakeupWindowMs`). This is what lifted the write ceiling from about 3 000 to about 5 800 appends a second, against the earlier one `pg_notify` inside every append, on the laptop measured ([ADR-0021](../../adr/0021-wakeups-after-commit-and-coalesced.md)). `CommandExecutor` does it for you. If you call `EventStore.append` inside a transaction of your own, wrap that transaction: `eventStore.withWakeups(sql.withTransaction(...))`; without it the wake-up goes out before your commit and a poller may wake, find nothing and sleep.
+Pollers sleep between polls, and a `NOTIFY` wakes them early. Appends do not notify themselves: the event store collects what a transaction appended and sends **one** notification per 50 ms window, **after the commit** (`EventStoreConfig.wakeupWindowMs`). ([ADR-0021](../../adr/0021-wakeups-after-commit-and-coalesced.md), and [why](#why-one-wake-up-after-the-commit)). `CommandExecutor` does it for you. If you call `EventStore.append` inside a transaction of your own, wrap that transaction: `eventStore.withWakeups(sql.withTransaction(...))`; without it the wake-up goes out before your commit and a poller may wake, find nothing and sleep.
 
 `wakeupMode: "off"` (`WALLET_WAKEUPS=off` in the wallet) sends nothing, and the views, automations and outbox modules follow it: they do not `LISTEN` either (the event store layer tells them, so there is nothing to set per module): new events are seen only when the polling interval comes round. Use it when you prefer a latency that is exactly the interval over a `NOTIFY` in the database.
 
-A wake-up is only a hint, and the one place it can now be lost is a process that dies between the commit and the send. The pollers' idle backoff (`backoffMaxSeconds`, 10 in the wallet) is then the worst-case delay; raise it if idle polling matters more to you than that bound.
+A wake-up is only a hint, and the one place it can be lost is a process that dies between the commit and the send. The pollers' idle backoff (`backoffMaxSeconds`, 10 in the wallet) is then the worst-case delay; raise it if idle polling matters more to you than that bound.
 
 ### Behind a pooler (PgBouncer, RDS Proxy)
 
@@ -167,9 +166,9 @@ Crablet.layer(
 );
 ```
 
-`session` takes the same shape as the first argument. Omitted, the leader and LISTEN use the first connection, exactly as before. What the process keeps for good on it (measured idle, ADR-0046): **one
+`session` takes the same shape as the first argument. Omitted, the leader and LISTEN use the first connection. What the process keeps for good on it (measured idle): **one
 lock session** from its pool while it leads any module, and **one `LISTEN` connection** beside the pool for every `LISTEN` of the process (the modules' wake-ups and view progress); so **2** for a leader, **1**
-for a follower or the api alone. (It was 7 for all three workers and the api when each lock and each `LISTEN` had a connection.) The default pool of 10 leaves room for the attempts of the modules that do not
+for a follower or the api alone. The default pool of 10 leaves room for the attempts of the modules that do not
 lead. A smaller pool does not fail: what does not fit waits, and a module can be left without a leader (a leader gives up after 10 s and logs why). The framework counts the lock session when the first module
 starts, and warns once when the pool is smaller. The wallet reads the connection from `WALLET_DB_SESSION_HOST` (and `_PORT`, `_NAME`, `_USER`, `_PASSWORD`, `_POOL`, each defaulting to the main one).
 The pods need a route and a credential to the direct endpoint; if the database only accepts the pooler, this is not possible.
@@ -272,10 +271,23 @@ Postgres. The schema is then applied by one job, not by the pods (`WALLET_MIGRAT
 Run the wallet's [`verify-events.ts`](../../../examples/wallet-example-app/scripts/verify-events.ts) against a copy of production data; it exits with 1 if any stored event can no longer be
 read ([Evolving events](../build/evolving-events.md)). Then see [Monitor it](monitor-it.md).
 
-## Why a pre-deploy job
+## Why
+
+### Why a pre-deploy job
 
 Before the lock, five instances starting at once on an empty database raced: some failed with `relation ... already exists`, and which ones changed from
 run to run ([the kind lab](../../history/plans/kind-lab.md)). The lock fixes the race, but a start-up migration still cannot tell what an existing
 database has had, and a slow one holds every pod back. Flyway 13.10.0 applied both sets of files, in order, from five pods at once, three times out of
 three, on Postgres 18.6, when the framework's files were V1 to V14 (`examples/wallet-example-app/Dockerfile.migrations`). An existing database needs a
 baseline so the tool accepts the versions it already has; that was not tried.
+
+### Why one lock session and one `LISTEN` connection
+
+When each lock and each `LISTEN` had a connection of its own, the same idle wallet leader held **7 connections for good** (3 locks, 3 `LISTEN`s for events,
+1 for view progress) and a follower 4, before any work. Sharing one of each per process brought that to 2 and 1
+([ADR-0046](../../adr/0046-one-lock-session-per-process.md)).
+
+### Why one wake-up after the commit
+
+Appends used to call `pg_notify` inside every transaction. Collecting them and sending one per window after the commit lifted the write ceiling from about
+3 000 to about 5 800 appends a second, on the laptop measured ([ADR-0021](../../adr/0021-wakeups-after-commit-and-coalesced.md)).
