@@ -2,11 +2,11 @@
 
 *Guide · developers and architects · [run it in production](../operate/run-in-production.md) read · 15 minutes*
 
+[← All guides](../../README.md#build-tasks-while-writing-an-application)
+
 How to lay out a repository that holds more than one product (this one holds two, the wallet and the course), how a product is cut into vertical
 slices, and how one product is deployed either as one image with roles or as separate apps. The rules come from what Crablet shares inside one
 database and one Effect context; each one is checked against the code ([ADR-0054](../../adr/0054-the-modules-declared-once-run-or-listed.md)).
-
-[← Task guides](../README.md)
 
 ## 1. The shape
 

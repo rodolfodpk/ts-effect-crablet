@@ -2,10 +2,12 @@
 
 *Guide · operators · [Run it in production](run-in-production.md) · 15 minutes*
 
+[← All guides](../../README.md#operate-tasks-while-running-it)
+
 What to watch, and how. The framework records its measurements as Effect `Metric`s ([`@crablet/metrics-otel`](../../../packages/metrics-otel/README.md)); **this repository does not
 ship an exporter**, so wire Effect's OpenTelemetry (or another) metrics exporter in your application. Nothing below needs one except the gauges.
 
-[← Task guides](../README.md) · A ready-made Grafana dashboard for all of this: [See it on a dashboard](dashboard.md)
+A ready-made Grafana dashboard for all of this: [See it on a dashboard](dashboard.md)
 
 ## Storage: how big, and what an event costs
 
@@ -52,7 +54,7 @@ Suggestions, by what each metric tells you. Every metric and span, with what it 
 | `crablet.command.conflict_retries`, `crablet.eventstore.concurrency_violations` | contention: commands whose boundaries overlap |
 | `crablet.period.clock_behind` | a command found a period open that is later than its clock says (a model with a period never turns one back): a few is a pod a little behind, a steady rate is clocks that disagree ([ADR-0025](../../adr/0025-the-framework-turns-the-period.md)) |
 | `crablet.eventstore.wakeups_recorded`, `_sent`, `_saved` | the wake-up notifications ([ADR-0021](../../adr/0021-wakeups-after-commit-and-coalesced.md)): recorded per committed transaction, sent to Postgres, and saved by merging them. `sent` should stay near 1 / window per process |
-| `crablet.read.consistency.wait.duration` | how long a read's first look and wait take (it dropped when the first look became one statement, [ADR-0015](../../adr/0015-read-consistency-by-marker.md)) |
+| `crablet.read.consistency.wait.duration` | how long a read's first look and wait take ([ADR-0015](../../adr/0015-read-consistency-by-marker.md)) |
 | `crablet.poller.backoff_active` | a processor has backed off after errors or empty polls |
 | `crablet.poller.lag_events`, `crablet.poller.lag_seconds` | a consumer is behind (see above); `lag_seconds` rising while the processor is `ACTIVE` means it is stuck or slow |
 | `crablet.poller.status` | a processor is `FAILED` (too many errors) or `PAUSED` |

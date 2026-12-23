@@ -2,6 +2,8 @@
 
 *Guide · operators deploying an application · [Run it in production](run-in-production.md) read · 15 minutes*
 
+[← All guides](../../README.md#operate-tasks-while-running-it)
+
 The decisions to make before a first deployment, in order, with a value to start from. Every option is listed in the
 [configuration reference](../../reference/configuration.md); the measurements behind the starting values are in [Run it in production](run-in-production.md).
 

@@ -2,6 +2,8 @@
 
 *Guide · developers · [consistency boundaries](../../concepts/dcb-guide.md) read · 15 minutes*
 
+[← All guides](../../README.md#build-tasks-while-writing-an-application)
+
 Most code writes through **commands** ([test a command](test-a-command.md), [expose one over HTTP](expose-a-command-over-http.md)): you declare a
 model and a decision, and the framework reads, decides, appends under the right condition, retries a conflict, recognises a repeat and records an
 audit. This guide is for the other cases: a script, an import, an export, a tool, or a decision that does not fit a command. You use the

@@ -86,4 +86,5 @@ These records are for the history of each decision: its context, the options wei
 - [ADR-0009: Build on Effect 4, pinned exactly](0009-build-on-effect-4-pinned.md) - accepted
 - [ADR-0013: How the public API evolves - additive versus breaking](0013-api-evolution-additive-vs-breaking.md) - accepted
 - [ADR-0058: The pages are built with Effect UI](0058-the-pages-are-built-with-effect-ui.md) - accepted: reads are queries, writes are Commands, the integration tests play the real page with `HtmlPlay`; Foldkit is gone
+- [ADR-0059: Checks of the whole repository live in `scripts/`](0059-repository-wide-checks-live-in-scripts.md) - accepted: a package's `test/` tests that package; the documentation checks moved out of `packages/commands`
 
