@@ -131,3 +131,13 @@ behaviour. 4.2.0 ships Effect UI (`effect/ui`), the successor of Foldkit.
   ([ADR-0058](0058-the-pages-are-built-with-effect-ui.md)).
 
 Typecheck clean, 1531 unit and 581 integration tests green; both OpenAPI documents unchanged.
+
+## Addendum (2026-12-22): Bun 1.5.0
+
+Bun went from 1.4.4 to 1.5.0 (`packageManager`, `@types/bun`, CI and the wallet image's build stage), with no code change. 1.4.5 and 1.5.0 both carry
+security fixes. `engines` stays at `>=1.4`: nothing here needs 1.5. Of the release's breaking changes, the ones that could have mattered do not apply:
+
+- **Async assertions need an `await`**: no `.resolves` or `.rejects` was found without one.
+- **`Bun.serve` and `bun build` default to production**: neither is used (`Bun.build` is, in one test helper).
+
+Typecheck clean, 1550 unit and 581 integration tests green, coverage at or above its baseline, and the wallet image builds.
