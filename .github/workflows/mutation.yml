@@ -21,7 +21,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
 
       # Stryker itself runs on Node; the test runner it drives is Bun.
       - uses: actions/setup-node@v4
@@ -57,7 +57,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version: 1.5.0
 
       # The integration tests run under Node, with Testcontainers (Docker is on the runner).
       - uses: actions/setup-node@v4
