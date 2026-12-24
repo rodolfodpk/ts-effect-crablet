@@ -2,8 +2,8 @@
 
 ## Status
 
-**Proposed** (2026-12-23, revised 2026-12-24 with what the tests measured). Nothing is merged. A prototype of decisions 2, 3, 4, 7 and 8 exists on the local
-branch `prototype/bounded-pool-close`; decisions 5 and 6 are not built.
+**Proposed** (2026-12-23, revised 2026-12-24 with what the tests measured). Nothing is merged. A prototype of decisions 1, 2, 3, 4, 7 and 8 exists on the
+local branch `test/exhaustion-and-slow-work`; decisions 5 and 6 are not built, and the gap below is open.
 
 The maintainer approved the choices marked "(approved)" on 2026-12-23, and those marked "(approved 2026-12-24)" a day later. Those marked "(new)" come from the
 tests and are still to be approved. The record is accepted, changed or dropped after "Before accepting".
@@ -54,8 +54,9 @@ Each row was repeated ten times with the prototype. "Today" is one run for `SIGT
 1. **The server's limits are the operator's, and one of them is required** (approved 2026-12-24).
    - **Required: `idle_in_transaction_session_timeout`**, 15 s to start from. Leaving a silent connection frees the caller, not the server: the transaction stays
      open there, and holds back the delivery of every event after it, to every processor. In a run with this setting off, most scenarios did not recover.
-   - **A module refuses to start when it is off** (not built: today the first module logs a warning). The error says how to set it. Only a value that was read and
-     is 0 refuses: a database that does not answer yet is not a wrong setting, and is tried again as today. There is no version 1 yet, so no released
+   - **An application refuses to start when it is off**: `Crablet.layer` fails with `IdleInTransactionTimeoutOff`, in a process that only runs commands too, since
+     its transactions hold back everybody's delivery. A module on a client built another way does not lead, and logs why. The error says how to set it. Only a
+     value that was read and is 0 refuses: a database that does not answer stays a `SqlError`. There is no version 1 yet, so no released
      application is broken by it.
    - Recommended on the application's role: `lock_timeout` and `statement_timeout`, and `acquireTimeout` on the pool. `lock_timeout` stays above
      `deadlock_timeout` (1 s by default), so a deadlock is still reported as one. Migrations run under another role.
@@ -103,8 +104,8 @@ as unknown.
 
 ## Consequences
 
-- **Every database an application runs on needs `idle_in_transaction_session_timeout`**, a developer's and a test's included: the examples, the quickstart, the
-  tutorial and the test databases set it when the refusal is built.
+- **Every database an application runs on needs `idle_in_transaction_session_timeout`**, a developer's and a test's included. The
+  examples' compose files, the kind lab and the test databases set it.
 - **On a silent connection, a command whose caller has no timeout waits** until the operating system gives the connection up. That includes an HTTP request.
 - **An upgrade can fail what used to pass.** A view batch or an automation event that takes more than 30 s now fails. The upgrade note says so, and how to
   raise the limit or lower `batchSize`.
@@ -117,10 +118,23 @@ as unknown.
   `fireTimeoutMs`: an automation's or a deadline's command would then end by the handler's timeout, which counts, and undo part of decision 3. To be settled
   when decision 5 is built.
 - **The limits are not exact.** Leaving a wait adds up to 2 s. With the defaults a view's batch is left after 47 s at most.
-- **A connection that was left takes a place in the pool** until the operating system gives it up. The driver offers no way to end it. Several in a row could
-  use up the pool; that is not measured yet (C03, C04).
+- **A connection that was left takes a place in the pool** until the operating system gives it up. See the open gap below.
 - **A program that ends without a signal and without `process.exit`** still stays until then.
 - **The HTTP contract changes**: a new response on every command endpoint, so the descriptions in `docs/api/` are regenerated.
+
+### Open gap: a pool with no connection left
+
+Measured (C03, C04): when every connection of the pool went silent at a `BEGIN`, `COMMIT` or `ROLLBACK`, all commands and modules of the process stand still. The
+leader's own session still works, so it keeps the lock, and **no other process takes over**. Nothing is counted; the lag and the log are the only signs. It ends when
+the operating system gives the connections up (about 15 minutes with Linux's default settings) or the process is stopped. The default pool has 10 places. No event is
+lost, applied twice or skipped.
+
+Two ways to close it, for the maintainer to choose:
+
+- **A socket that ends itself when the server does not answer** (recommended). The driver takes a socket from the application (`stream`). Tried once: with six
+  connections in a row silent at `COMMIT`, twice what the pool could spare, the view went on by itself. It treats the cause, for commands and modules alike, and
+  the pool gets its place back. Its limit must be longer than the longest statement.
+- **A leader that gives its lock up when its pool has no connection.** Another process takes the modules over, but this one's commands stay without a connection.
 
 ## Before accepting
 
@@ -131,11 +145,12 @@ as unknown.
 | One silent connection, in every kind of statement, for commands, all four modules and the engine's own statements | Done (S01 to S30) |
 | A real process killed, stopped or frozen, with a silent `COMMIT` too | Done (P01 to P08) |
 | A request that is repeated during and after a fault is done once | Done (I01 to I10), before the prototype; they also pass with it, in the full suite |
-| A projector or a `decide` that never ends, with no database involved, and healthy work that is slower than its limit | To do (H01 to H03) |
-| `idle_in_transaction_session_timeout` off, and one connection after another going silent until the pool is empty | To do (C01 to C04) |
+| A projector or a `decide` that never ends, with no database involved, and healthy work that is slower than its limit | Done (H01 to H03). A view's batch that is always slower than its limit stops the view |
+| `idle_in_transaction_session_timeout` off, and one connection after another going silent until the pool is empty | Done (C01 to C04). They show the open gap |
+| The open gap is closed, or accepted | To do |
 | Postgres restarts, crashes, or is away for 60 s | To do (D01 to D06) |
 | Random histories from many clients, checked against the consistency rules, faults included | To do (K01 to K16) |
-| A module refuses to start with the required setting off, and starts when the database answers late | To do, with decision 1 |
+| An application does not start with the required setting off, and starts once it is set | Done |
 | A lock timeout is retried and succeeds; with the retries used up the error is still a `LockTimeoutError` | To do, with decision 5 |
 | HTTP: 503 with `Retry-After` for the two timeouts, 409 for a conflict, 500 for a full pool | To do, with decision 6 |
 
