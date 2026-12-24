@@ -169,7 +169,8 @@ What it does not solve:
   runs, the connection takes a place in the pool until the operating system gives it up; and a program that ends with no signal, and does not call
   `process.exit`, stays until then too.
 - **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
-  holds back delivery on the whole server, the controls' included. Today the framework only warns when it is off.
+  holds back delivery on the whole server, the controls' included. So an application no longer starts with it off (branch
+  `feat/refuse-without-idle-timeout`, `required-setting.test.ts`); until then the framework only warned.
 - **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
 - **A database that is slow with no server limits** still reaches the handler's own timeout, which counts.
 
@@ -218,7 +219,7 @@ Today: – for all six.
 
 | | Scenario | Today |
 |---|---|---|
-| C01 | S09 with `idle_in_transaction_session_timeout` off | **Measured, with the transaction left behind: no recovery in 15 s** |
+| C01 | S09 with `idle_in_transaction_session_timeout` off | **Measured, with the transaction left behind: no recovery in 15 s.** With the refusal, an application on `Crablet.layer` does not start on such a database |
 | C02 | S03 with it off: do the views stall behind the command's transaction? | *Expected: yes, until the operating system gives up* |
 | C03 | One connection after another goes silent under a view, until the pool has none left | – |
 | C04 | The same, with commands on the same pool | – |
@@ -280,8 +281,8 @@ All ten are written (2026-12-23): I01 to I04 in `idempotency-races.test.ts` and 
 I08 in `trigger-redelivery.test.ts` (automations) and I09 in `firing-after-kill.test.ts` (deadlines). I01 fails without the fix of ADR-0034, in each of 3 runs.
 
 **What I05 shows about waiting:** the repeat is right to wait, since the first request could still commit. How long it waits is
-`idle_in_transaction_session_timeout`: 2 s in the test, and off by default in Postgres, where only the TCP keepalives end it. The framework warns at the start
-when it is off.
+`idle_in_transaction_session_timeout`: 2 s in the test, and off by default in Postgres, where only the TCP keepalives end it. An application does
+not start with it off.
 
 What existed before (`repeat-postgres.test.ts`, `trigger-backstop-postgres.test.ts`, the examples' races) checks repeats without faults, and mostly requests that
 nothing else can refuse meanwhile.
@@ -356,6 +357,7 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 ## Decisions for the maintainer
 
-1. Whether a command's caller should have a time bound. S01 to S05 are measured: in four of the five its own timeout does not return.
+1. Whether a command's caller should have a time bound. S01 to S05 are measured: in four of the five its own timeout does not return. **Decided (2026-12-24):**
+   no limit by default; with the prototype the caller's own `Effect.timeout` returns.
 2. Whether a lock or statement timeout counts toward `maxErrors`. ADR-0060 (decision 3) counts the handler's own timeout, and says that a database that is slow
    for long can stop a processor. L04, L05, L07, L08, L10 and L11 show that it also happens today, as soon as an operator sets the server's limits.

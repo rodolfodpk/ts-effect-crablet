@@ -5,7 +5,7 @@ A throwaway PostgreSQL for integration tests, through Testcontainers. It needs D
 ## What it gives you
 
 - **`startTestDb`** - starts a container, applies the migrations from [`@crablet/db-migrations`](../db-migrations/README.md) and returns `{ container, connInfo, stop() }`.
-  `startTestDb({ migrations })` applies a chosen subset, for testing a migration itself; `migrationFiles` and `sqlDir` are re-exported for that.
+  `startTestDb({ migrations })` applies a chosen subset, for testing a migration itself. The server runs with `idle_in_transaction_session_timeout` at 15 s, which the framework requires; `postgresArgs` can change it. `migrationFiles` and `sqlDir` are re-exported for that.
 - **`startFaultProxy`** (`/FaultProxy`) - a TCP proxy in front of the database that makes ONE connection silent at a chosen statement (`silence`; before the server gets it, or before its answer comes back), or every connection (`cut`, until `reset`). `await silence(...).happened` proves that the fault took place.
 - **`runSilentConnection`** (`/SilentConnection`) - runs a background processor while one of its connections goes silent, and measures whether it works again and whether `stop` ends. `assertOutcome` asks for both. `copyDatabase` gives each scenario a database of its own.
 - **`runLateDatabase`** (`/LateDatabase`) - runs a background processor while a lock is held, a statement is slow or the pool is full (`holdLock`, `holdWriterLock`, `fillPool`), and measures whether the failures are counted, whether it gives up, and whether it goes on by itself.

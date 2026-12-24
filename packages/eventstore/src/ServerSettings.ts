@@ -1,5 +1,7 @@
-import { Duration, Effect } from "effect";
+import { Data, Effect } from "effect";
 import type { SqlClient } from "effect/sql";
+import { ConnectionError, SqlError } from "effect/sql/SqlError";
+import { waitAtMost } from "./WaitLimit.ts";
 
 // A pod cut off in the middle of a transaction (a command's, a view batch's: a silent partition, no FIN, no RST) leaves its server session idle in
 // transaction, and no view, automation, publisher or deadline gets past an open transaction (no event is delivered while an older transaction is open:
@@ -8,29 +10,29 @@ import type { SqlClient } from "effect/sql";
 // views/test/integration/zombie-transaction.test.ts. The leader's own session ends itself (ADR-0045); this is every other session.
 //
 // The setting belongs on the server (a parameter group, or `ALTER ROLE`), not in the connection's startup parameters: a pooler such as PgBouncer
-// refuses startup parameters it does not know. So the framework does not set it; it says so when it is off.
-export const idleInTransactionWarning = (setting: string): string | null =>
-  setting.trim() === "0"
-    ? "idle_in_transaction_session_timeout is 0 (off): a pod cut off in the middle of a transaction stalls every view, automation, publisher and deadline until the server ends its session, minutes with TCP keepalives. Set it on the server, 15s to start from (in the parameter group, or ALTER ROLE <app> SET idle_in_transaction_session_timeout = '15s'); see docs/guides/operate/configure.md."
-    : null;
+// refuses startup parameters it does not know. So the framework does not set it; it refuses to work without it (ADR-0060).
+export class IdleInTransactionTimeoutOff extends Data.TaggedError("IdleInTransactionTimeoutOff")<{ readonly message: string }> {}
 
-// The clients already checked, or being checked: the check runs once per client (a process's modules share one), when the first module tries for its
-// lock. A failed read is not a finding: it is forgotten, and the next attempt reads again. It is bounded, so a database that does not answer does not hold the
-// leader's first attempt longer than 5 s; an interrupted read is forgotten too.
+const OFF =
+  "idle_in_transaction_session_timeout is 0 (off), and Crablet does not start without it: a pod cut off in the middle of a transaction would stall every view, automation, publisher and deadline until the server ends its session, minutes with TCP keepalives. Set it on the server, 15s to start from (in the parameter group, or ALTER ROLE <app> SET idle_in_transaction_session_timeout = '15s'), and start again; see docs/guides/operate/configure.md.";
+
+const READ_WITHIN_MS = 5_000;
+
+// The clients whose setting was read and is on. `Crablet.layer` checks its own client as it is built, so its modules find it here; a module on a client built
+// another way checks it when it first tries for its lock. Only a good answer is kept: with the setting off, or not read, the next attempt reads again.
 const checked = new WeakMap<SqlClient.SqlClient, true>();
 
-// Read the setting the application's sessions run with (the server's, a role's, or a startup parameter's), and warn once if it is off.
-export const checkIdleInTransactionOnce = (sql: SqlClient.SqlClient): Effect.Effect<void> =>
+// Reads the setting the application's sessions run with (the server's, a role's, or a startup parameter's) and fails if it is off. A read that fails, or does
+// not answer in time, is a `SqlError`: it says nothing about the setting.
+export const requireIdleInTransactionTimeout = (sql: SqlClient.SqlClient): Effect.Effect<void, IdleInTransactionTimeoutOff | SqlError> =>
   Effect.suspend(() => {
     if (checked.has(sql)) return Effect.void;
-    checked.set(sql, true);
-    return sql<{ readonly value: string }>`SELECT current_setting('idle_in_transaction_session_timeout') AS value`.pipe(
-      Effect.timeout(Duration.seconds(5)),
-      Effect.flatMap((rows) => {
-        const warning = rows[0] === undefined ? null : idleInTransactionWarning(rows[0].value);
-        return warning === null ? Effect.void : Effect.logWarning(warning);
-      }),
-      Effect.onError(() => Effect.sync(() => void checked.delete(sql))),
-      Effect.catch(() => Effect.void)
+    return waitAtMost(
+      READ_WITHIN_MS,
+      "reading idle_in_transaction_session_timeout",
+      sql<{ readonly value: string }>`SELECT current_setting('idle_in_transaction_session_timeout') AS value`
+    ).pipe(
+      Effect.catchTag("DatabaseWaitTimedOut", (cause) => Effect.fail(new SqlError({ reason: new ConnectionError({ cause, message: cause.message }) }))),
+      Effect.flatMap((rows) => (rows[0]?.value === "0" ? Effect.fail(new IdleInTransactionTimeoutOff({ message: OFF })) : Effect.sync(() => void checked.set(sql, true))))
     );
   });

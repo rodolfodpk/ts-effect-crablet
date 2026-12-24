@@ -1,6 +1,6 @@
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from "@testcontainers/postgresql";
 import { migrationFiles, sqlDir } from "@crablet/db-migrations";
-import { applyMigrations, connInfoOf, POSTGRES_IMAGE, startContainer, type ConnInfo } from "./internal/PostgresContainer.ts";
+import { applyMigrations, connInfoOf, POSTGRES_IMAGE, REQUIRED_ARGS, startContainer, type ConnInfo } from "./internal/PostgresContainer.ts";
 
 // for tests of a migration itself (see `StartTestDbOptions`)
 export { migrationFiles, sqlDir };
@@ -41,7 +41,7 @@ export async function startTestDb(options: StartTestDbOptions = {}): Promise<Tes
   const container = await startContainer(() =>
     new PostgreSqlContainer(POSTGRES_IMAGE)
       .withTmpFs({ "/var/lib/postgresql": "rw" })
-      .withCommand(["postgres", ...THROWAWAY_DB_ARGS, ...(options.postgresArgs ?? [])])
+      .withCommand(["postgres", ...REQUIRED_ARGS, ...THROWAWAY_DB_ARGS, ...(options.postgresArgs ?? [])])
   );
   const connInfo = connInfoOf(container);
   await applyMigrations(connInfo, options.migrations);

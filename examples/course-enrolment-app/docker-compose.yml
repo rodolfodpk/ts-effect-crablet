@@ -2,6 +2,8 @@
 services:
   postgres:
     image: postgres:18-alpine
+    # required: without it the application does not start (docs/guides/operate/configure.md, section 6)
+    command: ["postgres", "-c", "idle_in_transaction_session_timeout=15s"]
     environment:
       POSTGRES_DB: courses_db
       POSTGRES_USER: postgres

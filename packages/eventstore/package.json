@@ -39,7 +39,7 @@
   },
   "crablet": {
     "coverage": { "lines": 99.4 },
-    "typeEscapes": { "src": 10, "test": 35 },
+    "typeEscapes": { "src": 10, "test": 34 },
     "internal": ["./CorrelationContext", "./Leader", "./Listen", "./NotifyPayload", "./ReadSnapshot", "./ServerSettings", "./TagCodec", "./WaitLimit"]
   },
   "dependencies": {

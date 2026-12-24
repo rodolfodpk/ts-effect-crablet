@@ -8,6 +8,9 @@ import { migrationFiles, sqlDir } from "@crablet/db-migrations";
 
 export const POSTGRES_IMAGE = "postgres:18.6-alpine";
 
+// What the framework requires of any server (ADR-0060). A test that gives the same setting gives it after this one, and wins.
+export const REQUIRED_ARGS = ["-c", "idle_in_transaction_session_timeout=15000"];
+
 export interface ConnInfo {
   readonly host: string;
   readonly port: number;

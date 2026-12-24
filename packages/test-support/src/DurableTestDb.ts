@@ -5,7 +5,7 @@
 // Postgres is not the container's first process here, so the container outlives it. What this cannot show is a power loss: the files are written through the
 // same running kernel.
 import { PostgreSqlContainer } from "@testcontainers/postgresql";
-import { applyMigrations, connInfoOf, POSTGRES_IMAGE, startContainer } from "./internal/PostgresContainer.ts";
+import { applyMigrations, connInfoOf, POSTGRES_IMAGE, REQUIRED_ARGS, startContainer } from "./internal/PostgresContainer.ts";
 import type { StartTestDbOptions, TestDb } from "./index.ts";
 
 export interface DurableTestDb extends TestDb {
@@ -21,7 +21,7 @@ export interface DurableTestDb extends TestDb {
 const KEEP_CONTAINER = `trap 'exit 0' TERM; docker-entrypoint.sh "$@" & while :; do sleep 1; done`;
 
 export const startDurableTestDb = async (options: StartTestDbOptions = {}): Promise<DurableTestDb> => {
-  const args = options.postgresArgs ?? [];
+  const args = [...REQUIRED_ARGS, ...(options.postgresArgs ?? [])];
   const container = await startContainer(() =>
     new PostgreSqlContainer(POSTGRES_IMAGE).withEntrypoint(["sh", "-c", KEEP_CONTAINER, "sh"]).withCommand(["postgres", ...args])
   );

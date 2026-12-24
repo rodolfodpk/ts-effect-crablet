@@ -6,7 +6,8 @@ process imports only the modules it declares.
 ## What it gives you
 
 - **`Crablet.layer(pg, options)`** - the database clients, the event store, the command audit store and the command executor, in one layer (moved here from
-  `@crablet/commands/Crablet`, which no longer exists).
+  `@crablet/commands/Crablet`, which no longer exists). It fails to build when the database runs with `idle_in_transaction_session_timeout` off
+  ([configure](../../docs/guides/operate/configure.md#6-a-pod-that-vanishes-in-a-transaction)).
   `{ product, instance }` gives the process an identity (`ProcessIdentityRef`): its connections are named `<product>/<instance>`, its modules use the
   instance as their id, and their leaders log an error when another product's process holds their lock (decision V5, ADR-0054).
 - **`Crablet.modules(Views.module(...)).with(Automations.module(...))`** - the background modules, declared once: a plain value (no connection, no publisher),

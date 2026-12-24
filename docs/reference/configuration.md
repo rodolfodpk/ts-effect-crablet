@@ -12,6 +12,9 @@ From `@crablet/app`. It provides `CommandExecutor`, `EventStore`, `CommandAuditS
 `pg` is the connection, as `PgClient.layer` takes it (`@effect/sql-pg`): `host`, `port`, `database`, `username`, `password` (a `Redacted`), and
 `maxConnections` for the pool.
 
+The layer fails to build with a `SqlError` when it cannot reach the database, and with `IdleInTransactionTimeoutOff` when the database runs with
+`idle_in_transaction_session_timeout` off, which is Postgres's default ([set it on the server](../guides/operate/configure.md#6-a-pod-that-vanishes-in-a-transaction)).
+
 | Option | Default | What it does |
 |---|---|---|
 | `eventStore.wakeupMode` | `"coalesced"` | How appends wake the pollers. `coalesced`: one notification per window, after the commit. `off`: none; the pollers see new events on their interval, and the views, automations and outbox modules do not `LISTEN` ([ADR-0021](../adr/0021-wakeups-after-commit-and-coalesced.md), [ADR-0028](../adr/0028-settings-the-framework-decides.md)). |

@@ -1,11 +1,12 @@
-import { Layer } from "effect";
-import type { SqlClient } from "effect/sql";
+import { Context, Layer } from "effect";
+import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { PgClient } from "@effect/sql-pg";
 import { EventStore, makeEventStoreLayer, type EventStoreConfig } from "@crablet/eventstore";
 import { sessionClientsLayer } from "@crablet/eventstore/SessionClients";
 import { CommandAuditStore, CommandAuditStoreLive } from "@crablet/commands/CommandAuditStore";
 import { ProcessConnections, ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
+import { requireIdleInTransactionTimeout, type IdleInTransactionTimeoutOff } from "@crablet/eventstore/ServerSettings";
 import { closesInTime } from "@crablet/eventstore/WaitLimit";
 import { CommandExecutor, CommandExecutorLive } from "@crablet/commands";
 import { AuditConfigRef, type AuditConfig } from "@crablet/commands/CommandAudit";
@@ -59,7 +60,9 @@ const identityOf = (options: CrabletOptions): ProcessIdentity | null => {
 const named = (pg: PgConfig, identity: ProcessIdentity | null): PgConfig =>
   identity === null || pg.applicationName !== undefined ? pg : { ...pg, applicationName: applicationNameOf(identity) };
 
-export const layer = (pg: PgConfig, options: CrabletOptions = {}): Layer.Layer<Services, SqlError> => {
+// Fails with `IdleInTransactionTimeoutOff` when the database runs with `idle_in_transaction_session_timeout` off (ADR-0060). It is checked here and not only by
+// the modules because a process that runs commands alone can hold back everybody's delivery too.
+export const layer = (pg: PgConfig, options: CrabletOptions = {}): Layer.Layer<Services, SqlError | IdleInTransactionTimeoutOff> => {
   const identity = identityOf(options);
   return Layer.provideMerge(
     Layer.mergeAll(
@@ -71,6 +74,9 @@ export const layer = (pg: PgConfig, options: CrabletOptions = {}): Layer.Layer<S
       options.session === undefined ? Layer.empty : sessionClientsLayer(named(options.session, identity)),
       Layer.succeed(ProcessIdentityRef, identity)
     ),
-    closesInTime("the connection pool", PgClient.layer(named(pg, identity)))
+    closesInTime(
+      "the connection pool",
+      PgClient.layer(named(pg, identity)).pipe(Layer.tap((services) => requireIdleInTransactionTimeout(Context.get(services, SqlClient.SqlClient))))
+    )
   );
 };
