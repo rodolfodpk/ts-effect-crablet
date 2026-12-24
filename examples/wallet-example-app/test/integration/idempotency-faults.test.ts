@@ -110,7 +110,7 @@ describe("idempotency when the answer is lost (I05, I06, I07, I10)", () => {
         const read = await fetch(`${healthy.baseUrl}/api/wallets/${walletId}?consistentWith=${markerOf(again)}`);
         const body: unknown = await read.json();
         const balance = typeof body === "object" && body !== null && "balance" in body ? body.balance : body;
-        assert.deepEqual([read.status, balance], [200, { withdraw: 40, deposit: 45, open: 7, transfer: undefined }[request.kind]]);
+        assert.deepEqual([read.status, balance], [200, { withdraw: 40, deposit: 45, open: 7, transfer: undefined, close: undefined }[request.kind]]);
         proxy.reset();
       }
     }));

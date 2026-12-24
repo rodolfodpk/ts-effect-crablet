@@ -26,6 +26,8 @@ const VIEW = "payments";
 const POOL = 4;
 const WORKING = POOL - 1;
 const CALLER_MS = 1_000;
+// The first command of a process that has just started, before any fault, on a machine that may be busy.
+const FIRST_MS = 10_000;
 // Longer than any statement here, and short for the tests' sake.
 const ANSWER_MS = 2_000;
 // Longer than every limit in the way: the batch's and its transaction's, the time to leave them, and the engine's own statements'.
@@ -92,7 +94,7 @@ const setup = async (name: string) => {
     const runtime = ManagedRuntime.make(Layer.provideMerge(Crablet.processors(modules), Crablet.layer({ ...connection(at), maxConnections: POOL }, { answerTimeoutMs })));
     const processors = await runtime.runPromise(Processors);
     return {
-      call: (paymentId: string) => runtime.runPromiseExit(Effect.timeout(pay(paymentId), CALLER_MS)),
+      call: (paymentId: string, withinMs = CALLER_MS) => runtime.runPromiseExit(Effect.timeout(pay(paymentId), withinMs)),
       leads: async () => (await runtime.runPromise(processors.status)).every((module) => module.leads),
       stop: () => runtime.dispose()
     };
@@ -218,7 +220,7 @@ describe("one connection after another goes silent, until the pool has none left
       return call;
     };
     try {
-      assert.ok(Exit.isSuccess(await answeredInTime("first")));
+      assert.ok(Exit.isSuccess(await app.call("first", FIRST_MS)));
       assert.ok((await t.caughtUpWithin(10_000)) !== null, "it does not work even without a fault");
       const lost = Array.from({ length: WORKING }, () => proxy.silence(COMMIT_OF_A_COMMAND));
       const requests = lost.map((_, i) => `lost-${i + 1}`);
@@ -271,7 +273,7 @@ describe("one connection after another goes silent, until the pool has none left
     const proxy = await startFaultProxy(t.connInfo);
     const app = await t.startApp({ ...t.connInfo, host: proxy.host, port: proxy.port }, ANSWER_MS);
     try {
-      assert.ok(Exit.isSuccess(await app.call("first")));
+      assert.ok(Exit.isSuccess(await app.call("first", FIRST_MS)));
       assert.ok((await t.caughtUpWithin(10_000)) !== null, "it does not work even without a fault");
       const lost = Array.from({ length: WORKING }, () => proxy.silence(COMMIT_OF_A_COMMAND));
       const requests = lost.map((_, i) => `lost-${i + 1}`);

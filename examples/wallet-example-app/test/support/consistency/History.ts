@@ -11,7 +11,8 @@ export type Request =
   | { readonly kind: "open"; readonly walletId: string; readonly owner: string; readonly initialBalance: number }
   | { readonly kind: "deposit"; readonly depositId: string; readonly walletId: string; readonly amount: number }
   | { readonly kind: "withdraw"; readonly withdrawalId: string; readonly walletId: string; readonly amount: number }
-  | { readonly kind: "transfer"; readonly transferId: string; readonly fromWalletId: string; readonly toWalletId: string; readonly amount: number };
+  | { readonly kind: "transfer"; readonly transferId: string; readonly fromWalletId: string; readonly toWalletId: string; readonly amount: number }
+  | { readonly kind: "close"; readonly walletId: string };
 
 export type Refusal = "insufficient_funds" | "wallet_not_found" | "wallet_already_exists";
 

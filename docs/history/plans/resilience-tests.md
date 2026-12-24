@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
-L, I, P, C, H and D are written; the other 16 scenarios (K) are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+L, I, P, C, H and D are written, and five of K's sixteen (K01, K05, K08, K12 and K16); the other 11 are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -297,9 +297,36 @@ entities so that they collide, and checks every rule above on the whole history.
 | K15 | A chain: a command, an automation's command, a view | `SIGKILL` between the steps | Each effect once, cause before effect |
 | K16 | K01, K05, K08 and K12 on code broken on purpose: no writer locks, a cursor of position only, no idempotency check, a view whose cursor commits apart, a read that does not wait | – | The checker finds **every** break |
 
-Today: – for all sixteen. The rules hold in the tests that exist, without the faults or without random histories.
-
 K16 decides whether the others mean anything: a checker that finds no break in broken code proves nothing about code that is right.
+
+K01, K05, K08, K12 and K16 are written (2026-12-24), in `random-histories.test.ts` of the wallet, with the prototype. The other eleven are not. Requests are
+random (opening, deposit, withdrawal, transfer, closing, repeats, and one key for two requests), from 8 or 12 clients at once over 3 or 6 wallets.
+**No rule was broken in any run:**
+
+| | Runs | Requests | What happened in them |
+|---|---|---|---|
+| K01 | 50 | 23,393 | No fault; every request was answered |
+| K05 | 15 | 12,094 | 180 connections went silent; 374 requests got no answer and were sent again |
+| K08 | 50 | 23,657 | The view was looked at 63,424 times, each with its own cursor |
+| K12 | 15 | 5,233, and 1,053 reads | The leader of the views was killed 45 times |
+
+With 50 runs and no failure, a rate above about 6 % is ruled out for K01 and K08, and one above about 18 % for K05 and K12 (95 % confidence).
+
+**K16: the same scenarios find every break, ten times out of ten, each in the first run:**
+
+| What is broken | In | The rule that says so | Violations in a run, at least |
+|---|---|---|---|
+| The writers do not lock | K01 | Serial decisions | 146 |
+| A request's key is not looked up | K05 | Idempotency | 77 |
+| A view's cursor is a position alone | K08 | A view is a prefix | 287 |
+| A view's cursor commits apart from its batch | K08 | A view is a prefix | 399 |
+| A strict read does not wait | K12 | Reads are not stale | 206 |
+
+- **K16 found a scenario that was too weak.** The first K08 did not notice the cursor of position alone in five runs: every command committed at once, so
+  no event ever appeared behind one that was there. Now one command in five takes up to 0.1 s to commit, in the right code and in the broken one.
+- **K12 never saw a `503`.** The other process took over while each read still waited (5 s by default), so all were answered, and right. That a read gives up
+  with a `503` and not with an old balance is shown by the tests of `views-http`, not here.
+- The checker learned the closing of a wallet, which no run had before.
 
 ### I. Idempotency (10)
 
@@ -362,10 +389,11 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
 | A runner that starts a Node process, waits until it is ready, and signals it | `@crablet/test-support/TestProcess` | Knows no module; each package brings its own small program |
 | A durable test database that can restart in place | `@crablet/test-support/DurableTestDb` | The usual one runs with `fsync=off`, `synchronous_commit=off` and its data in memory, so a crash could lose confirmed writes by itself |
 | A recorder of what each client asked and was answered, and a checker of the rules | the wallet's tests, `test/support/consistency/` | It needs a domain with rules to break, so it does not belong in a package below. The checker is a pure function, with unit tests of its own |
+| Random clients over few wallets (`randomRun.ts`), and the framework broken on purpose (`breaks.ts`) | the same folder | A break changes a database function, or the database client under one module, and fails when what it changes is gone |
 
 ## Repetition and where it runs
 
-- **S, L, C, H, I, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
+- **S, L, C, H, I, and a short K01, K05, K08, K12 and K16** run in the integration suite, if they stay reliable there.
 - **P and D** run there too. D is one file that takes two and a half minutes, beside the others.
 - **The rest of K, and the repetitions** run with a command of their own, by hand or on a schedule.
 - **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
@@ -392,7 +420,7 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Groups S, L, I, P, C, H and D done.**
+3. The scenarios against the code as it is. **Groups S, L, I, P, C, H and D done; of K, five of sixteen.**
 4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C, H and D.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.

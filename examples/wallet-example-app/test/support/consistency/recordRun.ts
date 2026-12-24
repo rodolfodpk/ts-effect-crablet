@@ -49,6 +49,7 @@ const commandOf = (request: Request): readonly [command: string, input: object] 
     case "withdraw": return ["withdraw", { withdrawalId: request.withdrawalId, walletId: request.walletId, amount: request.amount, description: "" }];
     case "transfer":
       return ["transfer_money", { transferId: request.transferId, fromWalletId: request.fromWalletId, toWalletId: request.toWalletId, amount: request.amount, description: "" }];
+    case "close": return ["close_wallet", { walletId: request.walletId }];
   }
 };
 

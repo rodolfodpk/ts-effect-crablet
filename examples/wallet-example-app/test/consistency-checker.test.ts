@@ -96,12 +96,35 @@ const wrong: ReadonlyArray<readonly [what: string, rule: Rule, change: Partial<R
   ["a cause that is not in the log", "cause before effect", { log: replacing(3, event(3, "WelcomeNotificationSent", { walletId: "a" }, 88)) }]
 ];
 
+// The right run, and wallet a is closed at its end.
+const closeA: Request = { kind: "close", walletId: "a" };
+const closed = (closedAt: number): Partial<Run> => ({
+  operations: plus(operation(90, 95, closeA, created(closedAt)), operation(96, 97, closeA, { kind: "repeated", marker: at(closedAt) })),
+  log: [...right.log, event(closedAt, "WalletClosed", { walletId: "a" })],
+  audit: [...right.audit, BigInt(closedAt)]
+});
+const afterClosing = (more: Operation): Partial<Run> => ({ ...closed(8), operations: [...(closed(8).operations ?? []), more] });
+const wrongAfterClosing: ReadonlyArray<readonly [what: string, rule: Rule, change: Partial<Run>]> = [
+  ["a deposit after the closing", "serial decisions", { ...closed(8), log: [...(closed(8).log ?? []), event(9, "DepositMade", { depositId: "d9", walletId: "a", amount: 1 })] }],
+  ["a wallet is closed twice", "idempotency", { ...closed(8), log: [...(closed(8).log ?? []), event(9, "WalletClosed", { walletId: "a" })] }],
+  ["a closed wallet that lacks money", "serial decisions", afterClosing(operation(98, 99, tooMuch, { kind: "refused", why: "insufficient_funds" }))],
+  ["a read finds a closed wallet", "reads are not stale", { ...closed(8), reads: [read(98, 99, "a", 0)] }],
+  ["a view keeps a closed wallet", "view is a prefix", { ...closed(8), samples: [{ cursor: at(8), balances: new Map([["a", 0], ["b", 30]]) }] }]
+];
+
 describe("the consistency checker", () => {
   test("a right run has no violation", () => {
     expect(checkRun(right)).toEqual([]);
   });
 
-  for (const [what, rule, change] of wrong) {
+  test("a run in which a wallet is closed has none either", () => {
+    const run = afterClosing(operation(98, 99, { ...deposit, depositId: "d2" }, { kind: "refused", why: "wallet_not_found" }));
+    // asked for while the closing was under way: it may have been decided after it
+    const during = operation(91, 92, { ...deposit, depositId: "d3" }, { kind: "refused", why: "wallet_not_found" });
+    expect(checkRun({ ...right, ...run, operations: [...(run.operations ?? []), during], reads: [read(91, 94, "a", 0), read(98, 99, "a", "not_found")], samples: [{ cursor: at(8), balances: new Map([["b", 30]]) }] })).toEqual([]);
+  });
+
+  for (const [what, rule, change] of [...wrong, ...wrongAfterClosing]) {
     test(`it finds: ${what} (${rule})`, () => {
       expect(checkRun({ ...right, ...change }).map((v) => v.rule)).toContain(rule);
     });

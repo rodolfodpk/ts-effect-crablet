@@ -19,6 +19,7 @@ const keyOfEvent = (event: LogEvent): string | null => {
     case "DepositMade": return `deposit ${text(event, "depositId")}`;
     case "WithdrawalMade": return `withdraw ${text(event, "withdrawalId")}`;
     case "MoneyTransferred": return `transfer ${text(event, "transferId")}`;
+    case "WalletClosed": return `close ${text(event, "walletId")}`;
     default: return null;
   }
 };
@@ -28,6 +29,7 @@ const keyOf = (request: Request): string => {
     case "deposit": return `deposit ${request.depositId}`;
     case "withdraw": return `withdraw ${request.withdrawalId}`;
     case "transfer": return `transfer ${request.transferId}`;
+    case "close": return `close ${request.walletId}`;
   }
 };
 // Whether the event is what this request asks for, and not another request under the same key.
@@ -38,6 +40,7 @@ const isFrom = (event: LogEvent, request: Request): boolean => {
     case "withdraw": return text(event, "walletId") === request.walletId && amount(event, "amount") === request.amount;
     case "transfer":
       return text(event, "fromWalletId") === request.fromWalletId && text(event, "toWalletId") === request.toWalletId && amount(event, "amount") === request.amount;
+    case "close": return text(event, "walletId") === request.walletId;
   }
 };
 const walletsOf = (request: Request): ReadonlyArray<string> => (request.kind === "transfer" ? [request.fromWalletId, request.toWalletId] : [request.walletId]);
@@ -52,6 +55,9 @@ const changesOf = (event: LogEvent): ReadonlyArray<readonly [walletId: string, c
     default: return [];
   }
 };
+
+// The wallets an event says something about: a closing changes no balance.
+const walletsIn = (event: LogEvent): ReadonlyArray<string> => (event.type === "WalletClosed" ? [text(event, "walletId")] : changesOf(event).map(([walletId]) => walletId));
 
 // Balances are decimals with two places; the sums here are of doubles.
 const same = (a: number, b: number): boolean => Math.abs(a - b) < 0.005;
@@ -70,7 +76,7 @@ const serialDecisions = (log: ReadonlyArray<LogEvent>): ReadonlyArray<string> =>
   for (const event of log) {
     const at = `${event.type} at ${showPlace(event.place)}`;
     if (event.type === "WalletOpened" && balances.has(text(event, "walletId"))) problems.push(`${at}: the wallet was open already`);
-    if (event.type !== "WalletOpened") for (const [walletId] of changesOf(event)) if (!balances.has(walletId)) problems.push(`${at}: there is no wallet ${walletId}`);
+    if (event.type !== "WalletOpened") for (const walletId of walletsIn(event)) if (!balances.has(walletId)) problems.push(`${at}: there is no wallet ${walletId}`);
     const from = event.type === "WithdrawalMade" ? text(event, "walletId") : event.type === "MoneyTransferred" ? text(event, "fromWalletId") : null;
     const before = from === null ? undefined : balances.get(from);
     if (from !== null && before !== undefined) {
@@ -116,15 +122,17 @@ const unjustified = (operation: Operation, why: string, onWallet: ReadonlyMap<st
   // Its own write is no excuse: a request that finds the money gone because it took it itself is "already done", not refused.
   const possible = (walletId: string) => (onWallet.get(walletId) ?? []).filter((one) => one.askedAt < operation.endedAt && keyOfEvent(one.event) !== keyOf(request));
   const isOpen = (one: Known) => one.event.type === "WalletOpened";
+  const isClosed = (one: Known) => one.event.type === "WalletClosed";
   switch (why) {
     case "wallet_not_found":
-      return walletsOf(request).every((walletId) => before(walletId).some(isOpen)) ? "every wallet it names was open" : null;
+      return walletsOf(request).every((walletId) => before(walletId).some(isOpen) && !possible(walletId).some(isClosed)) ? "every wallet it names was open" : null;
     case "wallet_already_exists":
       return (onWallet.get(walletsOf(request)[0] ?? "") ?? []).some((one) => one.askedAt < operation.endedAt && isOpen(one) && !isFrom(one.event, request)) ? null : "nobody else had opened it";
     default: {
       if (request.kind !== "withdraw" && request.kind !== "transfer") return "it takes no money";
       const walletId = request.kind === "withdraw" ? request.walletId : request.fromWalletId;
       const certain = new Set(before(walletId));
+      if ([...certain].some(isClosed)) return `${walletId} was closed`;
       // the least the wallet can have had: every credit still under way left out, every debit taken in
       const least = possible(walletId).reduce((sum, one) => {
         const change = changesOf(one.event).find(([id]) => id === walletId)?.[1] ?? 0;
@@ -205,7 +213,7 @@ export const checkRun = (run: Run): ReadonlyArray<Violation> => {
       askedAt: Math.min(...mine.map((o) => o.startedAt)),
       answeredAt: Math.min(...mine.filter((o) => o.answer.kind === "created" || o.answer.kind === "repeated").map((o) => o.endedAt))
     };
-    for (const [walletId] of changesOf(event)) onWallet.set(walletId, [...(onWallet.get(walletId) ?? []), known]);
+    for (const walletId of walletsIn(event)) onWallet.set(walletId, [...(onWallet.get(walletId) ?? []), known]);
   }
   for (const operation of run.operations) {
     if (operation.answer.kind !== "refused") continue;
@@ -241,7 +249,7 @@ export const checkRun = (run: Run): ReadonlyArray<Violation> => {
     if (read.result === "unavailable") continue;
     const known = onWallet.get(read.walletId) ?? [];
     const states: Array<number | undefined> = [undefined];
-    for (const { event } of known) states.push((states.at(-1) ?? 0) + (changesOf(event).find(([id]) => id === read.walletId)?.[1] ?? 0));
+    for (const { event } of known) states.push(event.type === "WalletClosed" ? undefined : (states.at(-1) ?? 0) + (changesOf(event).find(([id]) => id === read.walletId)?.[1] ?? 0));
     const least = known.findLastIndex((one) => one.answeredAt < read.startedAt) + 1;
     const most = known.findLastIndex((one) => one.askedAt < read.endedAt) + 1;
     const shown = (from: number): number =>
