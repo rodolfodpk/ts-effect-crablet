@@ -36,6 +36,8 @@ export interface FaultProxy {
   readonly silence: (rule: SilenceRule) => Silence;
   // Makes every connection silent, and the new ones too, until `reset`.
   readonly cut: () => void;
+  // Ends the connections that `silence` made silent, on both sides, and no other: the operating systems have given up on them.
+  readonly giveUp: () => void;
   // Ends every connection, on both sides, and lets new ones through: the network is back, and the operating systems have given up on the old connections.
   readonly reset: () => void;
   readonly stop: () => Promise<void>;
@@ -50,6 +52,7 @@ interface Armed {
 export const startFaultProxy = async (target: { readonly host: string; readonly port: number }): Promise<FaultProxy> => {
   const armed: Array<Armed> = [];
   const sockets = new Set<net.Socket>();
+  const silentSockets = new Set<net.Socket>();
   let cut = false;
 
   const server = net.createServer((client) => {
@@ -71,6 +74,7 @@ export const startFaultProxy = async (target: { readonly host: string; readonly 
         if (!one.taken && (rule.after === undefined || ready.has(one)) && (runs || rule.side === "request") && rule.statement.test(statement)) {
           one.taken = true;
           silent = { side: rule.side, by: one, statement };
+          silentSockets.add(client).add(upstream);
           if (rule.side === "answer") return true;
           one.happen(statement);
           return false;
@@ -99,6 +103,7 @@ export const startFaultProxy = async (target: { readonly host: string; readonly 
 
     const end = (one: net.Socket, other: net.Socket) => () => {
       sockets.delete(one);
+      silentSockets.delete(one);
       // a silent connection does not tell the other end that it is gone
       if (!cut && silent === null) other.destroy();
     };
@@ -139,6 +144,7 @@ export const startFaultProxy = async (target: { readonly host: string; readonly 
       });
       return { happened: promise, silenced: () => silenced };
     },
+    giveUp: () => { for (const socket of [...silentSockets]) socket.destroy(); },
     cut: () => { cut = true; },
     reset,
     stop: () =>
