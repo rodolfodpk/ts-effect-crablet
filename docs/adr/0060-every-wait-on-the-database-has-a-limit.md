@@ -5,8 +5,8 @@
 **Proposed** (2026-12-23, revised 2026-12-24 with what the tests measured). Nothing is merged. A prototype of decisions 2, 3, 4, 7 and 8 exists on the local
 branch `prototype/bounded-pool-close`; decisions 5 and 6 are not built.
 
-The maintainer approved the choices marked "(approved)" on 2026-12-23. Those marked "(new)" come from the tests and are still to be approved. The record is
-accepted, changed or dropped after "Before accepting".
+The maintainer approved the choices marked "(approved)" on 2026-12-23, and those marked "(approved 2026-12-24)" a day later. Those marked "(new)" come from the
+tests and are still to be approved. The record is accepted, changed or dropped after "Before accepting".
 
 ## Context
 
@@ -51,13 +51,15 @@ Each row was repeated ten times with the prototype. "Today" is one run for `SIGT
 
 ## Decision
 
-1. **The server's limits are the operator's, and one of them is required** (new).
+1. **The server's limits are the operator's, and one of them is required** (approved 2026-12-24).
    - **Required: `idle_in_transaction_session_timeout`**, 15 s to start from. Leaving a silent connection frees the caller, not the server: the transaction stays
      open there, and holds back the delivery of every event after it, to every processor. In a run with this setting off, most scenarios did not recover.
+   - **A module refuses to start when it is off** (not built: today the first module logs a warning). The error says how to set it. Only a value that was read and
+     is 0 refuses: a database that does not answer yet is not a wrong setting, and is tried again as today. There is no version 1 yet, so no released
+     application is broken by it.
    - Recommended on the application's role: `lock_timeout` and `statement_timeout`, and `acquireTimeout` on the pool. `lock_timeout` stays above
      `deadlock_timeout` (1 s by default), so a deadlock is still reported as one. Migrations run under another role.
-   - The framework does not set the server settings, for the reason it does not set them today: a pooler may refuse startup parameters it does not know. It goes
-     on warning when the required one is off. Whether it should refuse to start instead is an open question below.
+   - The framework does not set the server settings, for the reason it does not set them today: a pooler may refuse startup parameters it does not know.
 
 2. **A view's batch and an automation's event have a limit, on by default: 30 s** (approved).
    - Views: `batchTimeoutMs`, around the projector's handling of the batch. The transaction around it (its `BEGIN`, cursor and `COMMIT`) is waited for at most
@@ -96,10 +98,14 @@ Each row was repeated ten times with the prototype. "Today" is one run for `SIGT
 8. **Closing the pool is waited for at most 5 s** (new), in `Crablet.layer`, for its pool and for the separate pool of the session connections. After that it logs a
    warning and goes on. Under `NodeRuntime.runMain` a process that was asked to stop then exits, and its connections end with it.
 
-A command gets no total limit by default. An application that wants one uses `Effect.timeout`, which now returns, and treats the outcome as unknown.
+**A command gets no total limit by default** (approved 2026-12-24). An application that wants one uses `Effect.timeout`, which now returns, and treats the outcome
+as unknown.
 
 ## Consequences
 
+- **Every database an application runs on needs `idle_in_transaction_session_timeout`**, a developer's and a test's included: the examples, the quickstart, the
+  tutorial and the test databases set it when the refusal is built.
+- **On a silent connection, a command whose caller has no timeout waits** until the operating system gives the connection up. That includes an HTTP request.
 - **An upgrade can fail what used to pass.** A view batch or an automation event that takes more than 30 s now fails. The upgrade note says so, and how to
   raise the limit or lower `batchSize`.
 - **A handler that is slow for long can still stop its processor.** Ten of its own timeouts in a row, a little over 5 minutes with the defaults, mark it
@@ -129,18 +135,14 @@ A command gets no total limit by default. An application that wants one uses `Ef
 | `idle_in_transaction_session_timeout` off, and one connection after another going silent until the pool is empty | To do (C01 to C04) |
 | Postgres restarts, crashes, or is away for 60 s | To do (D01 to D06) |
 | Random histories from many clients, checked against the consistency rules, faults included | To do (K01 to K16) |
+| A module refuses to start with the required setting off, and starts when the database answers late | To do, with decision 1 |
 | A lock timeout is retried and succeeds; with the retries used up the error is still a `LockTimeoutError` | To do, with decision 5 |
 | HTTP: 503 with `Retry-After` for the two timeouts, 409 for a conflict, 500 for a full pool | To do, with decision 6 |
 
-### Open questions for the maintainer
-
-1. **Should a module refuse to start when `idle_in_transaction_session_timeout` is off?** Recommended: no, keep the warning. Refusing would stop applications that
-   run today, over a setting that not every team controls.
-2. **Should a command have a limit by default?** Recommended: no, as above. The cost: on a silent connection, a caller with no timeout of its own, an HTTP request
-   included, waits until the operating system gives the connection up.
-
 ## Alternatives considered
 
+- **Only warning when `idle_in_transaction_session_timeout` is off**, as today. It breaks nobody, but a warning is easy to miss, and without the setting the
+  limits here do not hold.
 - **One `batchTimeoutMs` in `PollingConfig`.** One setting for every module, but the outbox and the deadlines already have theirs, and for an automation the
   unit that can be repeated is an event.
 - **Only a limit on the handler**, as this record first proposed. It covers the plain statements, 15 of the 30 places, and none of the uninterruptible ones.
