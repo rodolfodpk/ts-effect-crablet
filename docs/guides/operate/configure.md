@@ -60,7 +60,17 @@ parameters it does not know ([failure modes](failure-modes.md#a-pod-vanishes-in-
 framework does not set it, but it reads it: when it is 0, `Crablet.layer` fails with `IdleInTransactionTimeoutOff`, in a process that only runs commands
 too, and the error says how to set it. `ALTER ROLE` applies to new sessions, so behind a pooler its server connections must be opened again.
 
-## 7. Reads
+## 7. A connection that goes silent
+
+A network can drop a connection and tell neither end. What was sent on it then has no answer, and the connection keeps its place in the pool until the operating
+system gives it up, about 15 minutes with Linux's default settings. When every place is taken that way, the whole process stands still. So `Crablet.layer` closes a
+connection whose server has not answered for `answerTimeoutMs`, **60 s** by default, and the pool opens another.
+
+**No statement may take longer than that**, a wait for a lock included: it would be cut off though the server is well. Set the server's `statement_timeout` below it
+(15 s to start from), and raise `answerTimeoutMs` for a process that runs longer statements, a report for example. An idle connection is not affected, nor is one
+that listens. What a `COMMIT` that was cut off did is not known, as with any connection that is lost: repeat the request under its idempotency key.
+
+## 8. Reads
 
 The default is strict: a read waits up to 5 s for the views and answers `503` if they are behind. Keep it unless a page would rather show stale data
 than an error; then make that endpoint `bounded` ([read consistency](../../reference/http.md#read-consistency)).

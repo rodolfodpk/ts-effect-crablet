@@ -1,4 +1,4 @@
-// A TCP proxy in front of a test's Postgres that breaks the network on purpose. It can make every connection silent, as a partition does, or ONE
+// A TCP proxy in front of a test's Postgres that breaks the network on purpose. (Over TLS it cannot tell the statements apart: only `cut` works.) It can make every connection silent, as a partition does, or ONE
 // connection silent at a chosen statement. Silent means no FIN and no RST: the packets stop, the sockets stay open, and neither end is told.
 //
 //     const proxy = await startFaultProxy(db.connInfo);

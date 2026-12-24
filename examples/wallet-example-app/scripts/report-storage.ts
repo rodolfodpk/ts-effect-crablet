@@ -15,7 +15,7 @@ const layer = Crablet.layer({
   database: process.env["WALLET_DB_NAME"] ?? "wallet_db",
   username: process.env["WALLET_DB_USER"] ?? "postgres",
   password: Redacted.make(process.env["WALLET_DB_PASSWORD"] ?? "postgres")
-});
+}, { answerTimeoutMs: "off" }); // it may count the whole log, in one statement
 
 // #region report
 const report = await Effect.runPromise(Effect.provide(storageReport({ exact: process.argv.includes("--exact") }), layer));

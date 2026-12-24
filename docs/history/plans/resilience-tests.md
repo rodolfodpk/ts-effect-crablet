@@ -235,9 +235,16 @@ network giving the connections up. Stopping the process ends it too, in 5 s, and
 The default pool has 10 places, so it takes about nine such connections within those minutes. That is likely where something in the network forgets idle
 connections: each one then goes silent at its next `BEGIN`.
 
-**A way to close it, tried once and not built:** the driver takes a socket from the application (`stream`). With one that ends itself when something was sent and
-nothing came back for 3 s, six connections in a row went silent at `COMMIT`, twice what the pool could spare, and the view went on by itself 3 s after the last.
-Its limit would have to be longer than the longest statement, so longer than `statement_timeout`.
+**Closed** (branch `feat/guarded-socket`, 2026-12-24): `Crablet.layer` gives the driver a socket that ends itself when something was sent and nothing came back for
+`answerTimeoutMs`, 60 s by default. In the clear and over TLS (`answering-socket.test.ts`). The tests above run with it `"off"`; with it at 2 s, ten times each:
+
+| | Result |
+|---|---|
+| C03, six connections in a row silent at `COMMIT`, twice what the pool could spare | The view goes on by itself, 2.2 to 2.3 s after the last one went silent |
+| C04, every connection silent under a command | The next command is done within 0.2 s of the last caller's answer; the view goes on |
+
+The cost: a statement that takes longer than the limit is cut off, though the server is well. Its speed is the driver's own, within the noise (8,400 to 9,200 small
+statements a second, the driver 8,100 to 8,900).
 
 ### H. The work itself is slow (3)
 
@@ -379,5 +386,4 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
    no limit by default; with the prototype the caller's own `Effect.timeout` returns.
 2. Whether a lock or statement timeout counts toward `maxErrors`. ADR-0060 (decision 3) counts the handler's own timeout, and says that a database that is slow
    for long can stop a processor. L04, L05, L07, L08, L10 and L11 show that it also happens today, as soon as an operator sets the server's limits.
-3. How to close the gap of C03 and C04. Recommended: a socket that ends itself when the server does not answer, tried once with success. The alternative, a leader
-   that gives its lock up when its pool has no connection, lets another process take over the modules, and leaves this process's commands without a connection.
+3. How to close the gap of C03 and C04. **Decided (2026-12-24):** a socket that ends itself when the server does not answer. Its default, 60 s, is to be confirmed.

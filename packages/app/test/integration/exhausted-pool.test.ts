@@ -1,5 +1,6 @@
 // Runs under Node (Testcontainers). Scenarios C02 to C04 of docs/history/plans/resilience-tests.md: what a connection that was left behind costs. On the server, a
-// transaction that stays open when `idle_in_transaction_session_timeout` is off (C02); in the process, a place in the pool, until there is none (C03, C04).
+// transaction that stays open when `idle_in_transaction_session_timeout` is off (C02); in the process, a place in the pool, until there is none (C03, C04), unless
+// the connection ends itself (`answerTimeoutMs`).
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Effect, Exit, Layer, ManagedRuntime, Redacted } from "effect";
@@ -25,6 +26,8 @@ const VIEW = "payments";
 const POOL = 4;
 const WORKING = POOL - 1;
 const CALLER_MS = 1_000;
+// Longer than any statement here, and short for the tests' sake.
+const ANSWER_MS = 2_000;
 // Longer than every limit in the way: the batch's and its transaction's, the time to leave them, and the engine's own statements'.
 const STALL_MS = 8_000;
 
@@ -85,8 +88,8 @@ const setup = async (name: string) => {
   };
 
   // A process of the application: commands and the view on one pool.
-  const startApp = async (at: ConnInfo) => {
-    const runtime = ManagedRuntime.make(Layer.provideMerge(Crablet.processors(modules), Crablet.layer({ ...connection(at), maxConnections: POOL })));
+  const startApp = async (at: ConnInfo, answerTimeoutMs: number | "off" = "off") => {
+    const runtime = ManagedRuntime.make(Layer.provideMerge(Crablet.processors(modules), Crablet.layer({ ...connection(at), maxConnections: POOL }, { answerTimeoutMs })));
     const processors = await runtime.runPromise(Processors);
     return {
       call: (paymentId: string) => runtime.runPromiseExit(Effect.timeout(pay(paymentId), CALLER_MS)),
@@ -167,7 +170,7 @@ describe("one connection after another goes silent, until the pool has none left
   });
 
   for (const end of ["the network gives them up", "the process is stopped, and another is there"] as const) {
-    it(`C03: at COMMIT the pool runs dry and the view stalls, its leader still leading, until ${end}`, { timeout: 120_000 }, async () => {
+    it(`C03: at COMMIT the pool runs dry and the view stalls, its leader still leading, until ${end}: "off"`, { timeout: 120_000 }, async () => {
       const t = await setup(end.startsWith("the network") ? "drain_commit" : "drain_commit_stop");
       const proxy = await startFaultProxy(t.connInfo);
       const app = await t.startApp({ ...t.connInfo, host: proxy.host, port: proxy.port });
@@ -180,8 +183,8 @@ describe("one connection after another goes silent, until the pool has none left
         await t.direct.run(pay("second"));
         await Promise.all(lost.map((one) => one.happened));
 
-        assert.equal(await t.caughtUpWithin(STALL_MS), null, "the gap is closed: the view went on with no connection left. Say so in the plan and in ADR-0060");
-        assert.equal(await app.leads(), true, "the leader gave its lock up. Say so in the plan and in ADR-0060");
+        assert.equal(await t.caughtUpWithin(STALL_MS), null, "the fault did not take every connection: the view went on");
+        assert.equal(await app.leads(), true, "the leader gave its lock up");
 
         if (other === null) {
           proxy.giveUp();
@@ -204,7 +207,7 @@ describe("one connection after another goes silent, until the pool has none left
     });
   }
 
-  it("C04: the commands use the pool up: every caller is answered in time, the view on the same pool stalls too, and all go on once the network gives them up", { timeout: 120_000 }, async () => {
+  it("C04: the commands use the pool up: every caller is answered in time, the view on the same pool stalls too, and all go on once the network gives them up: \"off\"", { timeout: 120_000 }, async () => {
     const t = await setup("drain_commands");
     const proxy = await startFaultProxy(t.connInfo);
     const app = await t.startApp({ ...t.connInfo, host: proxy.host, port: proxy.port });
@@ -224,7 +227,7 @@ describe("one connection after another goes silent, until the pool has none left
 
       assert.ok(Exit.isFailure(await answeredInTime("refused")), "a command found a connection: the pool was not used up");
       await t.direct.run(pay("elsewhere"));
-      assert.equal(await t.caughtUpWithin(STALL_MS), null, "the gap is closed: the view went on with no connection left. Say so in the plan and in ADR-0060");
+      assert.equal(await t.caughtUpWithin(STALL_MS), null, "the fault did not take every connection: the view went on");
 
       proxy.giveUp();
       const wentOnMs = await t.caughtUpWithin(20_000);
@@ -234,6 +237,55 @@ describe("one connection after another goes silent, until the pool has none left
       for (const id of [...requests, "refused"]) assert.ok(Exit.isSuccess(await answeredInTime(id)));
       assert.ok((await t.caughtUpWithin(10_000)) !== null);
       assert.deepEqual([...(await t.log())].sort(), ["elsewhere", "first", ...requests, "refused"].sort());
+      await t.assertConsistent();
+    } finally {
+      proxy.reset();
+      await app.stop();
+      await proxy.stop();
+    }
+  });
+
+  it("C03 with `answerTimeoutMs`: connections that go silent at COMMIT end themselves, so twice as many as the pool can spare do not stop the view", { timeout: 120_000 }, async () => {
+    const t = await setup("answer_batches");
+    const proxy = await startFaultProxy(t.connInfo);
+    const app = await t.startApp({ ...t.connInfo, host: proxy.host, port: proxy.port }, ANSWER_MS);
+    try {
+      await t.direct.run(pay("first"));
+      assert.ok((await t.caughtUpWithin(10_000)) !== null, "it does not work even without a fault");
+      const lost = Array.from({ length: WORKING * 2 }, () => proxy.silence(COMMIT_OF_A_BATCH));
+      await t.direct.run(pay("second"));
+      await Promise.all(lost.map((one) => one.happened));
+      const wentOnMs = await t.caughtUpWithin(STALL_MS);
+      console.log(`DIAG C03 with answerTimeoutMs ${ANSWER_MS}, ${lost.length} connections: went on ${wentOnMs ?? "no"} ms after the last`);
+      assert.ok(wentOnMs !== null);
+      await t.assertConsistent();
+    } finally {
+      proxy.reset();
+      await app.stop();
+      await proxy.stop();
+    }
+  });
+
+  it("C04 with `answerTimeoutMs`: the commands use the pool up, and commands and view go on by themselves", { timeout: 120_000 }, async () => {
+    const t = await setup("answer_commands");
+    const proxy = await startFaultProxy(t.connInfo);
+    const app = await t.startApp({ ...t.connInfo, host: proxy.host, port: proxy.port }, ANSWER_MS);
+    try {
+      assert.ok(Exit.isSuccess(await app.call("first")));
+      assert.ok((await t.caughtUpWithin(10_000)) !== null, "it does not work even without a fault");
+      const lost = Array.from({ length: WORKING }, () => proxy.silence(COMMIT_OF_A_COMMAND));
+      const requests = lost.map((_, i) => `lost-${i + 1}`);
+      for (const exit of await Promise.all(requests.map((id) => app.call(id)))) assert.ok(Exit.isFailure(exit), "answered done, and its COMMIT never arrived");
+      await Promise.all(lost.map((one) => one.happened));
+
+      const from = Date.now();
+      let answered = await app.call("next");
+      while (Exit.isFailure(answered) && Date.now() - from < STALL_MS) answered = await app.call("next");
+      console.log(`DIAG C04 with answerTimeoutMs ${ANSWER_MS}: a command was done ${Date.now() - from} ms later`);
+      assert.ok(Exit.isSuccess(answered), "the commands do not go on");
+      for (const id of requests) assert.ok(Exit.isSuccess(await app.call(id)));
+      assert.ok((await t.caughtUpWithin(10_000)) !== null, "the view does not go on");
+      assert.deepEqual([...(await t.log())].sort(), ["first", "next", ...requests].sort());
       await t.assertConsistent();
     } finally {
       proxy.reset();

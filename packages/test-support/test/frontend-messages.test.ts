@@ -45,6 +45,14 @@ describe("FrontendReader", () => {
     expect(seen(new FrontendReader(), sslRequest, startup, query("SELECT 1")).map((m) => m.statement)).toEqual([null, null, "SELECT 1"]);
   });
 
+  test("over TLS every chunk goes on as it is, about no statement", () => {
+    const [hello, more] = [Buffer.from([0x16, 3, 1, 0, 200]), query("COMMIT")];
+    const reader = new FrontendReader();
+    reader.push(sslRequest);
+    expect(reader.push(hello)).toEqual([{ bytes: hello, ...quiet }]);
+    expect(reader.push(more)).toEqual([{ bytes: more, ...quiet }]);
+  });
+
   test("messages split anywhere are put together, and no byte is lost or changed", () => {
     const all = Buffer.concat([startup, parse("", "SELECT 'é'"), bind("", ""), execute(""), sync, query("COMMIT")]);
     const whole = new FrontendReader().push(all);
