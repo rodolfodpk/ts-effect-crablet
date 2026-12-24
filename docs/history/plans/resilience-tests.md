@@ -164,9 +164,10 @@ Not a decision: ADR-0060 is still proposed. "Today" in the tables above is the c
 
 What it does not solve:
 
-- **The pool does not close** in the 11 processor scenarios where `BEGIN`, `COMMIT`, `ROLLBACK` or a savepoint statement got no answer (S06, S09 to S13, S16, S17, S20, S22, S23).
-  `stop` ends, but closing the connections waits until the operating system gives the connection up, and until then it takes a place in the pool. So the process
-  does not exit by itself (P05, P06).
+- **The driver's pool does not close** in the 11 processor scenarios where `BEGIN`, `COMMIT`, `ROLLBACK` or a savepoint statement got no answer (S06, S09 to S13, S16, S17, S20, S22, S23).
+  `Crablet.layer` now waits for it at most 5 s, logs a warning and goes on, so a process that was asked to stop exits (P05, P06). Two things stay: while the process
+  runs, the connection takes a place in the pool until the operating system gives it up; and a program that ends with no signal, and does not call
+  `process.exit`, stays until then too.
 - **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
   holds back delivery on the whole server, the controls' included. Today the framework only warns when it is off.
 - **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
@@ -186,18 +187,19 @@ Two operating-system processes run the same module against one database, under l
 | P07, P08 | `SIGSTOP` for longer than the lease, then `SIGCONT` | The other leads; the old one comes back as a follower and changes nothing |
 
 All eight are written (2026-12-24), in `process-signals.test.ts` of `@crablet/app`: an application on `Crablet.layer` under `NodeRuntime.runMain`, with a lease of
-2 s. Measured ten times each with the prototype, and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
+2 s. Measured ten times each with the prototype (with the limit on closing the pool, branch `prototype/bounded-pool-close`), and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
 
 | | With the prototype | Without it |
 |---|---|---|
 | P01, P02 | The other works after 0.2 to 0.8 s | The same |
 | P03, P04 | It exits within 0.2 s; the other works after 0.2 to 0.7 s | The same |
-| P05, P06 | The other works after 2.2 to 2.8 s. **The process does not exit** until the network gives the connection up | **The other does not lead in 20 s**: the process hangs with the lock. It does not exit either |
+| P05, P06 | The other works after 2.2 to 2.8 s, and the process exits after 7.0 to 7.1 s | **The other does not lead in 20 s**: the process hangs with the lock. It does not exit either |
 | P07, P08 | The other works after 2.1 to 2.9 s; the old one is a follower that can lead again | The same |
 
-So P05 and P06 miss what was expected of the process: `stop` ends and gives the lock back, and then closing the pool waits for the silent connection. An orchestrator
-kills the process at the end of its grace period (30 s by default in Kubernetes), which is safe: its work has already moved to the other. The tests hold the gap,
-and fail on the day it is closed.
+In P05 and P06 the 7 s are the 2 s an interrupted wait is given and the 5 s the pool is given to close. Before the pool had a limit the process did not exit until the
+network gave the connection up. Two more runs of P05 cut the **whole** network of the process and then stop it, with one pool and with a second one for the lock and
+LISTEN: the other works after 2.2 to 2.7 s, and the process exits after 5 or 10 s, depending on where the cut falls. All are within the 30 s an orchestrator
+gives by default (Kubernetes).
 
 ### D. Postgres itself goes away (6)
 

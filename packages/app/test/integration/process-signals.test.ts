@@ -11,7 +11,7 @@ import { EventStore, EventStoreLive } from "@crablet/eventstore";
 import { startTestDb, type ConnInfo, type TestDb } from "@crablet/test-support";
 import { startFaultProxy } from "@crablet/test-support/FaultProxy";
 import { runWith } from "@crablet/test-support/RunWith";
-import { copyDatabase, endedWithin, WATCH_MS } from "@crablet/test-support/SilentConnection";
+import { copyDatabase, endedWithin } from "@crablet/test-support/SilentConnection";
 import { startTestProcess, type TestProcess } from "@crablet/test-support/TestProcess";
 import { Done, Given, type ModuleKind } from "../fixtures/signalled-domain.ts";
 
@@ -63,8 +63,8 @@ const setup = async (kind: ModuleKind, name: string) => {
       await sleep(20);
     }
   })();
-  const start = (instance: string, at: ConnInfo = connInfo) =>
-    startTestProcess({ script, args: [kind, instance], env: { DB: JSON.stringify(at) }, ready: /^running$/ });
+  const start = (instance: string, at: ConnInfo = connInfo, env: Readonly<Record<string, string>> = {}) =>
+    startTestProcess({ script, args: [kind, instance], env: { DB: JSON.stringify(at), ...env }, ready: /^running$/ });
   const endLoad = async () => { giving = false; await load; };
   // Ends the load, waits for all of it, and checks each effect is there once, in order.
   const settle = async (): Promise<ReadonlyArray<Made>> => {
@@ -86,11 +86,11 @@ const inABatch = async (process: TestProcess) => {
 
 type Scenario = (t: Awaited<ReturnType<typeof setup>>, a: TestProcess, b: TestProcess, report: (text: string) => void) => Promise<void>;
 
-const pair = async (kind: ModuleKind, id: string, at: (connInfo: ConnInfo) => ConnInfo, scenario: Scenario) => {
-  const t = await setup(kind, `signals_${id.toLowerCase()}`);
+const pair = async (kind: ModuleKind, id: string, at: (connInfo: ConnInfo) => ConnInfo, scenario: Scenario, env: Readonly<Record<string, string>> = {}) => {
+  const t = await setup(kind, `signals_${id.toLowerCase().replaceAll(" ", "_")}`);
   const running: Array<TestProcess> = [];
   try {
-    const a = await t.start("a", at(t.connInfo));
+    const a = await t.start("a", at(t.connInfo), env);
     running.push(a);
     await until("a works", () => t.worksFrom("a", 0));
     const b = await t.start("b");
@@ -107,6 +107,16 @@ const same = (connInfo: ConnInfo) => connInfo;
 const takeover = async (t: Awaited<ReturnType<typeof setup>>, from: number) => {
   await until("the other process works", () => t.worksFrom("b", 0));
   return Date.now() - from;
+};
+
+// It was asked to stop at `from`, with connections that do not answer: the other takes over, and it exits by itself, well before an orchestrator would kill it
+// (30 s by default in Kubernetes): 2 s for what is under way, 5 s for the pool, and what the lock's and the LISTEN's connections take.
+const leavesAndHandsOver = async (t: Awaited<ReturnType<typeof setup>>, a: TestProcess, from: number, report: (text: string) => void) => {
+  const [ms, exitedMs] = await Promise.all([takeover(t, from), endedWithin(a.exited, 15_000)]);
+  report(`exited after ${exitedMs ?? "no"} ms; the other worked after ${ms} ms`);
+  assert.ok(ms < 10_000);
+  assert.ok(exitedMs !== null, "it does not exit by itself in 15 s");
+  assert.equal((await a.exited).signal, null);
 };
 
 const kinds: ReadonlyArray<{ readonly kind: ModuleKind; readonly kill: string; readonly term: string; readonly silent: string; readonly freeze: string; readonly commit: RegExp }> = [
@@ -140,7 +150,7 @@ describe("the process that leads gets a signal (P01 to P08)", { concurrency: 4 }
         await t.settle();
       }));
 
-    it(`${silent}: ${kind}, SIGTERM while a COMMIT is on a silent connection: the other leads, and it does not exit until the network gives up`, { timeout: 120_000 }, async () => {
+    it(`${silent}: ${kind}, SIGTERM while a COMMIT is on a silent connection: the other leads, and it exits by itself`, { timeout: 120_000 }, async () => {
       const proxy = await startFaultProxy(db.connInfo);
       try {
         await pair(kind, silent, (connInfo) => ({ ...connInfo, host: proxy.host, port: proxy.port }), async (t, a, _b, report) => {
@@ -148,16 +158,8 @@ describe("the process that leads gets a signal (P01 to P08)", { concurrency: 4 }
           await lost.happened;
           const from = Date.now();
           a.signal("SIGTERM");
-          const ms = await takeover(t, from);
-          const exitedMs = await endedWithin(a.exited, WATCH_MS);
-          report(`exited after ${exitedMs ?? "no"} ms; the other worked after ${ms} ms`);
-          assert.ok(ms < 10_000);
-          // A gap, held here so that closing it fails this line: `stop` ended and the lock is free, but closing the pool waits for the silent connection, and the
-          // process with it, until the network gives the connection up (or an orchestrator kills the process).
-          assert.equal(exitedMs, null, "it exits while the connection is silent: the gap is closed, so say so here and in the plan page");
-          proxy.reset();
-          assert.ok((await endedWithin(a.exited, 10_000)) !== null, "it does not exit even after the network gave the connection up");
-          assert.equal((await a.exited).signal, null);
+          await leavesAndHandsOver(t, a, from, report);
+          assert.ok(a.lines.some((line) => line.includes("the connection pool did not close in 5s")), "it says why it was late");
           await t.settle();
         });
       } finally { await proxy.stop(); }
@@ -182,5 +184,25 @@ describe("the process that leads gets a signal (P01 to P08)", { concurrency: 4 }
         report(`the other worked after ${ms} ms; back as a follower, it led again after ${Date.now() - again} ms`);
         await t.settle();
       }));
+  }
+
+  // Not one connection but all of them, the lock's and the LISTEN's too: each of the process's own connections must be left, not only the pool's.
+  for (const { env, name, where } of [
+    { name: "cut", where: "one pool", env: {} },
+    { name: "cut session", where: "a pool of its own for the lock and LISTEN", env: { SESSION: "own" } }
+  ]) {
+    it(`P05, ${name}: the whole network of a views' process with ${where} goes silent, then SIGTERM: the other leads, and it exits by itself`, { timeout: 120_000 }, async () => {
+      const proxy = await startFaultProxy(db.connInfo);
+      try {
+        await pair("views", `P05 ${name}`, (connInfo) => ({ ...connInfo, host: proxy.host, port: proxy.port }), async (t, a, _b, report) => {
+          await inABatch(a);
+          proxy.cut();
+          const from = Date.now();
+          a.signal("SIGTERM");
+          await leavesAndHandsOver(t, a, from, report);
+          await t.settle();
+        }, env);
+      } finally { await proxy.stop(); }
+    });
   }
 });

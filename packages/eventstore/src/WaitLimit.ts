@@ -1,6 +1,6 @@
 // Limits on waiting for the database (ADR-0060, prototype). `Effect.timeout` alone is not one: it interrupts, and then waits until the interruption has ended. The
 // driver runs BEGIN, COMMIT, ROLLBACK and the savepoint statements uninterruptibly, so on a connection that went silent that wait has no end.
-import { Data, Duration, Effect, Fiber } from "effect";
+import { Data, Duration, Effect, Fiber, Layer, Scope } from "effect";
 
 // How long an interrupted wait is given to end by itself: a healthy database cancels a statement and rolls back in milliseconds.
 const LEAVE_AFTER = Duration.seconds(2);
@@ -31,3 +31,27 @@ export const waitAtMost = <A, E, R>(limitMs: number, what: string, effect: Effec
     duration: Duration.millis(limitMs),
     orElse: () => Effect.fail(new DatabaseWaitTimedOut({ message: `${what} took longer than ${limitMs} ms` }))
   });
+
+// How long a pool is given to close. Longer than what the driver may still be waiting for by then: 5 s for the answer to a cancel.
+const CLOSE_WITHIN = Duration.seconds(5);
+
+// `layer`, whose closing is waited for at most `CLOSE_WITHIN`; after that it goes on in the background. A pool closes when every connection was given back, and
+// one that waits for the answer to a COMMIT on a silent connection is not given back: without a limit the process does not exit. Under `NodeRuntime.runMain` a
+// process that was asked to stop then exits, and its connections end with it. `what` names it in the warning.
+export const closesInTime = <A, E, R>(what: string, layer: Layer.Layer<A, E, R>): Layer.Layer<A, E, Exclude<R, Scope.Scope>> =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      yield* Effect.addFinalizer((exit) =>
+        Effect.gen(function* () {
+          const closing = yield* Effect.forkDetach(Scope.close(scope, exit));
+          const late = Effect.andThen(
+            Effect.sleep(CLOSE_WITHIN),
+            Effect.logWarning(`${what} did not close in ${Duration.format(CLOSE_WITHIN)}: a connection does not answer. It is left behind`)
+          );
+          yield* Effect.raceFirst(Effect.asVoid(Fiber.join(closing)), late);
+        })
+      );
+      return yield* Layer.buildWithScope(layer, scope);
+    })
+  );

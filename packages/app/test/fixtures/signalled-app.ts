@@ -1,7 +1,7 @@
 // An application as it is deployed, small: one module over `Crablet.layer`, under `NodeRuntime.runMain`, which turns SIGTERM into an interrupt. For
 // process-signals.test.ts, which runs two of them. It writes `handling <n>` in the middle of the work on each event.
 //
-//     DB='{"host":...}' node signalled-app.ts views|automations <instance>
+//     DB='{"host":...}' [SESSION=own] node signalled-app.ts views|automations <instance>
 import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Schema from "effect/Schema";
@@ -61,6 +61,9 @@ const processes =
   kind === "views"
     ? Crablet.processors(Crablet.modules(Views.module({ views: [view] })), options)
     : Crablet.processors(Crablet.modules(Automations.module({ automations: [automation] })), options);
-const app = Layer.provideMerge(processes, Crablet.layer({ ...at, password: Redacted.make(password) }, { product: PRODUCT, instance }));
+const pg = { ...at, password: Redacted.make(password) };
+// SESSION=own: the lock and LISTEN on a pool of their own, as behind a pooler
+const session = process.env["SESSION"] === "own" ? { session: { ...pg, maxConnections: 5 } } : {};
+const app = Layer.provideMerge(processes, Crablet.layer(pg, { product: PRODUCT, instance, ...session }));
 
 NodeRuntime.runMain(Effect.provide(Effect.andThen(Effect.sync(() => console.log("running")), Effect.never), app));
