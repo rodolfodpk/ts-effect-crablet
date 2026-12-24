@@ -4,11 +4,11 @@
 // session's `idle_session_timeout`, the server ends it and a follower takes the lock.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import net from "node:net";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { PgClient } from "@effect/sql-pg";
 import { startTestDb, type TestDb } from "@crablet/test-support";
+import { startFaultProxy } from "@crablet/test-support/FaultProxy";
 import { tryAcquireGlobalLeader, type LeaderHandle, type LeaderOptions } from "../../src/Leader.ts";
 import { type ProcessConnections, ProcessConnectionsLive } from "../../src/ProcessConnections.ts";
 
@@ -31,26 +31,6 @@ after(async () => {
   await db.stop();
 });
 
-// A proxy to Postgres that can be cut silently, and then closed (so the cut side's pool can end).
-const partitionableProxy = async () => {
-  let cut = false;
-  const sockets: Array<net.Socket> = [];
-  const server = net.createServer((client) => {
-    const upstream = net.connect(db.connInfo.port, db.connInfo.host);
-    sockets.push(client, upstream);
-    client.on("data", (d) => { if (!cut) upstream.write(d); });
-    upstream.on("data", (d) => { if (!cut) client.write(d); });
-    client.on("error", () => {});
-    upstream.on("error", () => {});
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  return {
-    port: (server.address() as net.AddressInfo).port,
-    cut: () => { cut = true; },
-    close: () => { for (const s of sockets) s.destroy(); server.close(); }
-  };
-};
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const newKey = () => BigInt(`0x${crypto.randomUUID().replace(/-/g, "").slice(0, 15)}`);
 const acquire = (rt: Rt, key: bigint, options: LeaderOptions) => rt.runPromise(Effect.flatMap(SqlClient.SqlClient, (sql) => tryAcquireGlobalLeader(sql, key, options)));
@@ -66,7 +46,7 @@ const SERVER_IDLE_MS = 3_000;
 // The leader through the proxy, a follower on a direct connection that tries every 200 ms, as a module's retry loop does. Cuts the proxy and returns
 // when each side noticed, in ms after the cut (null: not within `watchMs`).
 const partition = async (serverIdleTimeout: LeaderOptions["serverIdleTimeout"], watchMs: number) => {
-  const proxy = await partitionableProxy();
+  const proxy = await startFaultProxy(db.connInfo);
   const rtA = runtimeTo("127.0.0.1", proxy.port);
   const key = newKey();
   let follower: LeaderHandle | null = null;
@@ -91,7 +71,7 @@ const partition = async (serverIdleTimeout: LeaderOptions["serverIdleTimeout"], 
     return { leaderLostMs, followerLeadsMs, lockStillHeld: follower === null && (await lockHeld(key)) };
   } finally {
     if (follower !== null) await direct.runPromise(follower.release());
-    proxy.close();
+    await proxy.stop();
     await rtA.dispose().catch(() => {});
   }
 };
@@ -138,7 +118,7 @@ describe("a silent partition between the leader and Postgres (ADR-0045)", () => 
   });
 
   it("on a shared session cut silently, an attempt at another module's lock fails within verifyTimeout instead of holding every leader of the process (ADR-0046)", { timeout: 30_000 }, async () => {
-    const proxy = await partitionableProxy();
+    const proxy = await startFaultProxy(db.connInfo);
     const rtA = runtimeTo("127.0.0.1", proxy.port);
     const options = { ...fast, serverIdleTimeout: "off" } as const; // the heartbeat alone; the server keeps the session
     try {
@@ -154,7 +134,7 @@ describe("a silent partition between the leader and Postgres (ADR-0045)", () => 
       await sleep(200);
       assert.strictEqual(leader.isLeader(), false, "the leader on that session is lost with it");
     } finally {
-      proxy.close();
+      await proxy.stop();
       void rtA.dispose().catch(() => {});
     }
   });

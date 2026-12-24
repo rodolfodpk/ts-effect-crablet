@@ -1,15 +1,16 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
-**Status:** proposed (2026-12-23), for the maintainer's review. No test of this plan is written yet.
+**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. No
+scenario is written yet. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
-without exhaustive tests. This page says what "exhaustive" means here: a closed list of 79 scenarios, what each must show, and what is left out and why.
+without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
 It comes before the tests, so that a result cannot choose its own criterion.
 
 There are two questions, and a system can pass one and fail the other:
 
 - **Resilience:** after a fault, does it work again, in time? Groups S, L, P, D, C and H.
-- **Consistency:** at every moment, during the fault too, is what it stored and what it answered right? Group K.
+- **Consistency:** at every moment, during the fault too, is what it stored and what it answered right? Groups K and I.
 
 ## What must hold
 
@@ -36,6 +37,7 @@ Each rule is checked against the log and against a record of what every client a
 |---|---|
 | Serial decisions | Replay the log in its order, `(transaction_id, position)`: each event was a valid decision on what came before it in its boundary. |
 | Real time | A command that began after another was answered comes after it in the log, when their boundaries overlap. |
+| Idempotency | A request that is sent again, at any time and through any process, is done once and answered "already done", with a marker that covers the first write. It is never answered with a refusal because of what it did itself. Another request under its key is refused as such. |
 | Answers match the log | "Done" means the events are there, once; a refusal means they are not. Each transaction of events has one row in the command audit. |
 | A view is a prefix of the log | **Whenever** it is read, a view equals the log applied up to the view's own cursor. Not only at the end, when everything has caught up. |
 | Reads are never silently stale | A strict read includes every write answered before it began, or it is a `503`. So a client's strict reads never go back in time. |
@@ -168,7 +170,7 @@ entities so that they collide, and checks every rule above on the whole history.
 
 | | What runs | Fault | Rules |
 |---|---|---|---|
-| K01 | Commands of every shape: one model, `all(...)`, `resolve`, `idempotentBy`, a lifecycle guard | none | Serial decisions, answers |
+| K01 | Commands of every shape the wallet has: one model, `all(...)`, `idempotentBy`, `byModel()`, a lifecycle guard. No command of the wallet uses `resolve`: its races stay with the tests of `packages/commands` | none | Serial decisions, answers |
 | K02 | The same, through two processes | none | Real time |
 | K03 | The same, with application transactions that take the locks in another order | lock timeouts and deadlocks | Serial decisions, answers |
 | K04 | The same | sessions ended at random (`pg_terminate_backend`) | Serial decisions, answers |
@@ -189,6 +191,38 @@ Today: – for all sixteen. The rules hold in the tests that exist, without the 
 
 K16 decides whether the others mean anything: a checker that finds no break in broken code proves nothing about code that is right.
 
+### I. Idempotency (10)
+
+A client that gets no answer sends its request again. So the moments that matter are those when the first one is still under way, or its answer was lost.
+
+| | What is repeated | When | Today |
+|---|---|---|---|
+| I01 | A request with a query key, many times at once, through two processes | the first is under way | **Found: a repeat can be answered `InsufficientFunds`** |
+| I02 | A request with `byModel()`, the same way | the first is under way | – |
+| I03 | One key for two different requests, both kinds of key | at once, and later | – |
+| I04 | A request whose repeat would be refused by now (the balance is spent) | much later | Right in 20 random runs, one at a time |
+| I05 | A request whose `COMMIT` never arrived | its transaction is still open on the server, holding its locks | – |
+| I06 | A request whose `COMMIT` was done and its answer lost; then a read with the repeat's marker | at once | – |
+| I07 | An HTTP request whose process gets `SIGKILL`; the repeat goes to the other process | before the commit, and after it | – |
+| I08 | A trigger delivered again after `SIGKILL`, to a command with a right key and to one whose key is too narrow | between the command and the cursor | – |
+| I09 | A deadline's command, after `SIGKILL` | between the command and the record of the firing | – |
+| I10 | A request answered "done", on the durable database | after Postgres crashed and recovered | – |
+
+What exists (`repeat-postgres.test.ts`, `trigger-backstop-postgres.test.ts`, the examples' races) checks repeats without faults, and mostly requests that
+nothing else can refuse meanwhile.
+
+## Found while building the tools
+
+**A repeat that arrives while the first is under way can be refused for what the first did.** Seen once in 20 random runs. A client sent the same withdrawal
+of 60 twice at once, with 119 in the wallet. One was done, and left 59. The other was answered `InsufficientFunds`.
+
+- **Why:** the command looks its key up, and then loads its model, in two statements. The first request committed between them. The repeat then decided on a
+  balance that its own request had already reduced, and a refusal is not checked again: only an append is.
+- **What is wrong and what is not:** the money moved once and the log is right. The answer is wrong: a client told "refused" may send a new request.
+- **Who meets it:** any client that repeats a request before the first has ended, after its own timeout for example.
+- **Not fixed.** It is outside ADR-0060, so it is the maintainer's to decide. A likely fix is to look the key up once more before answering a refusal, which
+  costs one query for each refusal and nothing for the rest.
+
 ## How a test is written
 
 - **One scenario, two expectations.** The scenario returns what happened (recovered, after how long, errors counted, repeats, how `stop` went). One table
@@ -202,19 +236,19 @@ K16 decides whether the others mean anything: a checker that finds no break in b
 - **A control for each group:** the same scenario without the fault passes.
 - **A defect outside ADR-0060** is reported to the maintainer on its own, before any fix.
 
-## Tools to build first
+## The tools
 
 | Tool | Where | Note |
 |---|---|---|
-| A proxy that cuts everything, or silences one connection at a chosen statement | `@crablet/test-support` | Replaces the copies in `leader-partition.test.ts` and `zombie-transaction.test.ts` |
-| A runner that starts a Node process, waits until it is ready, and signals it | `@crablet/test-support` | Knows no module; each package brings its own small program |
-| A durable test database that can restart in place | `@crablet/test-support` | The usual one runs with `fsync=off`, `synchronous_commit=off` and its data in memory, so a crash could lose confirmed writes by itself |
-| A recorder of what each client asked and was answered, and a checker of the rules | the tests of an example application | It needs a domain with rules to break, so it does not belong in a package below. The checker is a pure function, with unit tests of its own |
+| A proxy that cuts everything, or silences one connection at a chosen statement | `@crablet/test-support/FaultProxy` | Replaced the copies in `leader-partition.test.ts` and `zombie-transaction.test.ts` |
+| A runner that starts a Node process, waits until it is ready, and signals it | `@crablet/test-support/TestProcess` | Knows no module; each package brings its own small program |
+| A durable test database that can restart in place | `@crablet/test-support/DurableTestDb` | The usual one runs with `fsync=off`, `synchronous_commit=off` and its data in memory, so a crash could lose confirmed writes by itself |
+| A recorder of what each client asked and was answered, and a checker of the rules | the wallet's tests, `test/support/consistency/` | It needs a domain with rules to break, so it does not belong in a package below. The checker is a pure function, with unit tests of its own |
 
 ## Repetition and where it runs
 
-- **S, L, C, H, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
-- **P, D, the rest of K and the repetitions** run with a command of their own, by hand or on a schedule.
+- **S, L, C, H, I01 to I06, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
+- **P, D, the rest of K and I, and the repetitions** run with a command of their own, by hand or on a schedule.
 - **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
   about 14 % (95 % confidence). Neither shows that a failure is impossible.
 
@@ -237,8 +271,8 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 ## Order of work
 
-1. This page, reviewed.
-2. The tools, each with its own tests.
+1. This page, reviewed. **Done.**
+2. The tools, each with its own tests. **Done.**
 3. The scenarios against the code as it is.
 4. A prototype of the limits, on a branch of its own, against the same scenarios.
 5. The repetitions.
@@ -246,6 +280,5 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 ## Decisions for the maintainer
 
-1. The six time bounds, and whether a command's caller should have one.
-2. The consistency rules: is any missing, or stricter than what the framework promises?
-3. What is left out: anything there that must be in?
+1. The gap found while building the tools: fix it now, or after the scenarios?
+2. Whether a command's caller should have a time bound, once S01 to S05 are measured.
