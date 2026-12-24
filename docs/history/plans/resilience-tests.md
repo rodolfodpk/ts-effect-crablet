@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
-**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. No
-scenario is written yet. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Group I
+is written; the other 79 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -198,17 +198,24 @@ A client that gets no answer sends its request again. So the moments that matter
 | | What is repeated | When | Today |
 |---|---|---|---|
 | I01 | A request with a query key, many times at once, through two processes | the first is under way | Found and fixed: a repeat could be answered `InsufficientFunds` |
-| I02 | A request with `byModel()`, the same way | the first is under way | – |
-| I03 | One key for two different requests, both kinds of key | at once, and later | – |
-| I04 | A request whose repeat would be refused by now (the balance is spent) | much later | Right in 20 random runs, one at a time |
-| I05 | A request whose `COMMIT` never arrived | its transaction is still open on the server, holding its locks | – |
-| I06 | A request whose `COMMIT` was done and its answer lost; then a read with the repeat's marker | at once | – |
-| I07 | An HTTP request whose process gets `SIGKILL`; the repeat goes to the other process | before the commit, and after it | – |
-| I08 | A trigger delivered again after `SIGKILL`, to a command with a right key and to one whose key is too narrow | between the command and the cursor | – |
-| I09 | A deadline's command, after `SIGKILL` | between the command and the record of the firing | – |
-| I10 | A request answered "done", on the durable database | after Postgres crashed and recovered | – |
+| I02 | A request with `byModel()`, the same way | the first is under way | Right |
+| I03 | One key for two different requests, both kinds of key | at once, and later | Right |
+| I04 | A request whose repeat would be refused by now (the balance is spent) | much later | Right |
+| I05 | A request whose `COMMIT` never arrived | its transaction is still open on the server, holding its locks | Right, but the repeat waits until the server ends that transaction (below) |
+| I06 | A request whose `COMMIT` was done and its answer lost; then a read with the repeat's marker | at once | Right |
+| I07 | An HTTP request whose process gets `SIGKILL`; the repeat goes to the other process | before the commit, and after it | Right |
+| I08 | A trigger delivered again after `SIGKILL`, to a command with a right key and to one whose key never matches | between the command and the cursor | Right |
+| I09 | A deadline's command, after `SIGKILL` | between the command and the record of the firing | Right |
+| I10 | A request answered "done", on the durable database | after Postgres crashed and recovered | Right |
 
-What exists (`repeat-postgres.test.ts`, `trigger-backstop-postgres.test.ts`, the examples' races) checks repeats without faults, and mostly requests that
+All ten are written (2026-12-23): I01 to I04 in `idempotency-races.test.ts` and I05, I06, I07 and I10 in `idempotency-faults.test.ts` (the wallet's tests),
+I08 in `trigger-redelivery.test.ts` (automations) and I09 in `firing-after-kill.test.ts` (deadlines). I01 fails without the fix of ADR-0034, in each of 3 runs.
+
+**What I05 shows about waiting:** the repeat is right to wait, since the first request could still commit. How long it waits is
+`idle_in_transaction_session_timeout`: 2 s in the test, and off by default in Postgres, where only the TCP keepalives end it. The framework warns at the start
+when it is off.
+
+What existed before (`repeat-postgres.test.ts`, `trigger-backstop-postgres.test.ts`, the examples' races) checks repeats without faults, and mostly requests that
 nothing else can refuse meanwhile.
 
 ## Found while building the tools
@@ -247,8 +254,8 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
 
 ## Repetition and where it runs
 
-- **S, L, C, H, I01 to I06, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
-- **P, D, the rest of K and I, and the repetitions** run with a command of their own, by hand or on a schedule.
+- **S, L, C, H, I, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
+- **P, D, the rest of K, and the repetitions** run with a command of their own, by hand or on a schedule.
 - **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
   about 14 % (95 % confidence). Neither shows that a failure is impossible.
 
@@ -273,7 +280,7 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is.
+3. The scenarios against the code as it is. **Group I done.**
 4. A prototype of the limits, on a branch of its own, against the same scenarios.
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
