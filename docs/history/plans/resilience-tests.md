@@ -121,7 +121,7 @@ Where the connection goes silent decides the rest:
 So a limit on the handler, alone, covers 15 of the 30. **What the proxy does not show:** it acknowledges every packet, so the operating system never gives the
 connection up. In a real partition it does, for a connection with data on the way, after minutes (about 15 with Linux's default settings).
 
-With `EXPECT=target` the same tests ask for what the guarantees say, and 28 of the 30 fail today. The prototype of ADR-0060 is held to that.
+The tests on this branch ask for what the guarantees say: 28 of the 30 fail without the prototype of ADR-0060, and all pass with it (below).
 
 ### L. The database answers late (12)
 
@@ -144,6 +144,34 @@ All twelve are written (2026-12-24): L01 to L03 in `wait-limits.test.ts` (comman
   connections, which guards the commands, makes a long lock worse for them.
 - **A full pool never stops one,** because the engine's own reads find no connection first, and those are not counted.
 - **Slow and within the limits is not a failure:** a control for each module.
+
+The table and the list say what the code does without the prototype. The tests on this branch hold it to the prototype's answer: nothing is counted.
+
+### The prototype (branch `prototype/wait-limits`, 2026-12-24)
+
+Not a decision: ADR-0060 is still proposed. "Today" in the tables above is the code without it. What it adds:
+
+- **A wait that can be left** (`@crablet/eventstore/WaitLimit`). An interrupted wait has 2 s to end by itself; after that the caller goes on, and the transaction
+  ends in the background. The command executor uses it, so a caller's `Effect.timeout` returns.
+- **A limit on each wait:** `batchTimeoutMs` (views) and `eventTimeoutMs` (automations), 30 s; `databaseTimeoutMs` (the engine's own statements, every module),
+  15 s; and recording a deadline's firing, under `fireTimeoutMs`.
+- **A lock or statement timeout does not count toward `maxErrors`.** A handler's own timeout does.
+
+| Measured, ten times each | Result |
+|---|---|
+| Group S | All 30 work again and stop; consistency held. The work went on after 3 to 6 s, with limits of 1 to 2 s; `stop` took under 1 s; a caller with a timeout of 1 s was answered within 3 s |
+| Group L | Nothing counted, no processor gave up, all went on by themselves |
+
+What it does not solve:
+
+- **The pool does not close** in the 11 processor scenarios where `BEGIN`, `COMMIT`, `ROLLBACK` or a savepoint statement got no answer (S06, S09 to S13, S16, S17, S20, S22, S23).
+  `stop` ends, but closing the connections waits until the operating system gives the connection up, and until then it takes a place in the pool.
+- **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
+  holds back delivery on the whole server, the controls' included. Today the framework only warns when it is off.
+- **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
+- **A database that is slow with no server limits** still reaches the handler's own timeout, which counts.
+
+Not in it: the retry of a lock timeout and the 503 of the command API (ADR-0060, decisions 5 and 6).
 
 ### P. A real process is signalled (8)
 
@@ -307,7 +335,7 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
 3. The scenarios against the code as it is. **Groups S, L and I done.**
-4. A prototype of the limits, on a branch of its own, against the same scenarios.
+4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S and L.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 

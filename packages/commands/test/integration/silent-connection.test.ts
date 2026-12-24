@@ -1,5 +1,5 @@
 // Runs under Node (Testcontainers). Scenarios S01 to S05 of docs/history/plans/resilience-tests.md: the connection a command runs on goes silent, and its caller
-// waits with `Effect.timeout`. Does the caller get an answer? `today` is what the code does as it is. Whatever the answer: the other commands go on, and
+// waits with `Effect.timeout`. The caller must get an answer. Whatever the answer: the other commands go on, and
 // the request, repeated under its key, is done once.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -44,19 +44,16 @@ interface Scenario {
   readonly at: string;
   readonly rule: SilenceRule;
   readonly refused?: true;
-  // Whether the caller's timeout returns while watched.
-  readonly answered: boolean;
   // How many events of the request are in the log once the fault is over, before it is repeated.
   readonly written: 0 | 1;
 }
 const APPEND = /append_events/;
 const scenarios: ReadonlyArray<Scenario> = [
-  // Only a plain statement can be interrupted: S02 is answered, after the 5 s the driver waits for the answer to its cancel.
-  { id: "S01", at: "BEGIN", rule: { statement: /^BEGIN/, side: "request" }, answered: false, written: 0 },
-  { id: "S02", at: "a statement", rule: { statement: APPEND, side: "request" }, answered: true, written: 0 },
-  { id: "S03", at: "the COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: APPEND, side: "request" }, answered: false, written: 0 },
-  { id: "S04", at: "the answer to the COMMIT", rule: { statement: /^COMMIT/, after: APPEND, side: "answer" }, answered: false, written: 1 },
-  { id: "S05", at: "the ROLLBACK after a refusal", rule: { statement: /^ROLLBACK$/, side: "request" }, refused: true, answered: false, written: 0 }
+  { id: "S01", at: "BEGIN", rule: { statement: /^BEGIN/, side: "request" }, written: 0 },
+  { id: "S02", at: "a statement", rule: { statement: APPEND, side: "request" }, written: 0 },
+  { id: "S03", at: "the COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: APPEND, side: "request" }, written: 0 },
+  { id: "S04", at: "the answer to the COMMIT", rule: { statement: /^COMMIT/, after: APPEND, side: "answer" }, written: 1 },
+  { id: "S05", at: "the ROLLBACK after a refusal", rule: { statement: /^ROLLBACK$/, side: "request" }, refused: true, written: 0 }
 ];
 
 const written = (paymentId: string) =>
@@ -69,7 +66,7 @@ describe("the connection of a command goes silent, and its caller has a timeout 
     assert.match(String(await tooLong), /Timeout/);
   });
 
-  for (const { answered, at, id, refused, rule, written: expected } of scenarios) {
+  for (const { at, id, refused, rule, written: expected } of scenarios) {
     it(`${id}: at ${at}`, { timeout: 60_000 }, async () => {
       const paymentId = crypto.randomUUID();
       const proxy = await startFaultProxy(db.connInfo);
@@ -83,7 +80,7 @@ describe("the connection of a command goes silent, and its caller has a timeout 
         assert.ok((await endedWithin(runtime.runPromise(pay(crypto.randomUUID())), 5_000)) !== null, "another command of the process waits too");
         const answeredMs = await endedWithin(call, WATCH_MS);
         console.log(`DIAG ${id} command, ${at}: the caller, with a timeout of ${TIMEOUT_MS} ms, was answered after ${answeredMs ?? "no"}${answeredMs === null ? "" : ` ms: ${String(await call).slice(0, 80)}`}`);
-        assert.equal(answeredMs !== null, process.env["EXPECT"] === "target" ? true : answered);
+        assert.equal(answeredMs !== null, true);
 
         proxy.reset();
         const exit = await call;

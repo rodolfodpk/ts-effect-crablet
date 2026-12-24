@@ -17,7 +17,8 @@ import { VIEW_PROGRESS_CHANNEL } from "./ViewProgress.ts";
 import { defaultInstanceId } from "@crablet/event-poller/InstanceId";
 import type { ViewProjector } from "./ViewProjector.ts";
 import type { ViewSubscription } from "./ViewSubscription.ts";
-import type { ViewsConfig } from "./ViewsConfig.ts";
+import { waitAtMost } from "@crablet/eventstore/WaitLimit";
+import { defaultViewBatchTimeoutMs, type ViewsConfig } from "./ViewsConfig.ts";
 import { withOverridesByName, type ProcessorRuntimeOverrides } from "@crablet/event-poller/ProcessorRuntimeOverrides";
 import { makeViewEventHandler } from "./internal/ViewEventHandler.ts";
 import { makeViewProcessorConfigs } from "./internal/ViewProcessorConfig.ts";
@@ -71,8 +72,10 @@ export const makeViewsProcessor = (
     const projectors: Array<ViewProjector> = [];
     for (const view of deps.views) projectors.push(yield* view.projector);
     const subscriptions = withOverridesByName("views", deps.views.map((v) => v.subscription()), (s) => s.viewName, deps.overrides ?? {});
-    const handler = makeViewEventHandler(projectors);
-    const configs = makeViewProcessorConfigs(deps.config, subscriptions);
+    const { batchTimeoutMs = defaultViewBatchTimeoutMs, ...polling } = deps.config ?? {};
+    const { databaseTimeoutMs, leaderElectionRetryIntervalMs } = resolvePollingConfig(polling);
+    const handler = makeViewEventHandler(projectors, batchTimeoutMs);
+    const configs = makeViewProcessorConfigs(polling, subscriptions);
     const subscriptionByViewName = new Map(subscriptions.map((s) => [s.viewName, s] as const));
 
     const wakeups = yield* Effect.service(Wakeups);
@@ -80,7 +83,7 @@ export const makeViewsProcessor = (
 
     return yield* makeEventProcessor({
       configs,
-      leaderRetryIntervalMs: resolvePollingConfig(deps.config).leaderElectionRetryIntervalMs,
+      leaderRetryIntervalMs: leaderElectionRetryIntervalMs,
       fetcher,
       handler,
       progressTracker,
@@ -91,7 +94,9 @@ export const makeViewsProcessor = (
       // The first attempt at the lock marks that the module has started: the process's one lock session is counted by the first module (its LISTEN is on the process's LISTEN connection, not in the pool); and it checks, once per process, that the server ends a vanished pod's transaction (ServerSettings).
       acquireLeader: Effect.andThen(started, tryAcquireGlobalLeader(sessionSql_, VIEWS_LOCK_KEY, deps.leader)),
       // A view's writes are in this database, so its batch and its cursor commit together (see EventProcessorDeps.atomically).
-      atomically: (effect) => sql.withTransaction(effect),
+      // Waited for as long as the projector may take, and one statement of the engine's more for its BEGIN, its cursor and its COMMIT. Left behind after that, it can
+      // do no harm: if it still commits, its cursor moved with it, and the batch that was tried again finds that out (ADR-0032).
+      atomically: (effect) => waitAtMost(batchTimeoutMs + databaseTimeoutMs, "a view's batch and its transaction", sql.withTransaction(effect)),
       wakeupStream: wakeups === "off" ? Stream.never : Stream.unwrap(Effect.map(sessionPg, (pg) => wakeupStream(pg, EVENTS_CHANNEL)))
     });
   });

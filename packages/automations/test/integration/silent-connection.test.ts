@@ -1,5 +1,5 @@
 // Runs under Node (Testcontainers). Scenarios S14 to S18 of docs/history/plans/resilience-tests.md: one connection of the automations' process goes silent at a
-// given statement, and every other one works, the leader's included, so no other process takes over. `today` is what the code does as it is.
+// given statement, and every other one works, the leader's included, so no other process takes over. It must work again, and stop.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
@@ -8,7 +8,7 @@ import { PgClient } from "@effect/sql-pg";
 import { startTestDb, type ConnInfo, type TestDb } from "@crablet/test-support";
 import type { SilenceRule } from "@crablet/test-support/FaultProxy";
 import { runWith } from "@crablet/test-support/RunWith";
-import { assertOutcome, copyDatabase, runSilentConnection, type ExpectedOutcome } from "@crablet/test-support/SilentConnection";
+import { assertOutcome, copyDatabase, runSilentConnection } from "@crablet/test-support/SilentConnection";
 import { EventStore, EventStoreLive } from "@crablet/eventstore";
 import { ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
 import { CommandExecutorLive } from "@crablet/commands";
@@ -32,16 +32,15 @@ interface Scenario {
   readonly id: string;
   readonly at: string;
   readonly rule: SilenceRule | null;
-  readonly today: ExpectedOutcome;
 }
 const APPEND = /append_events/;
 const scenarios: ReadonlyArray<Scenario> = [
-  { id: "control", at: "no statement", rule: null, today: { recovers: true, stops: true } },
-  { id: "S14", at: "a read of decide", rule: { statement: /^SELECT 'a read of decide'/, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S15", at: "a statement of its command", rule: { statement: APPEND, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S16", at: "its command's COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: APPEND, side: "request" }, today: { recovers: false, stops: false } },
-  { id: "S17", at: "the answer to its command's COMMIT", rule: { statement: /^COMMIT/, after: APPEND, side: "answer" }, today: { recovers: false, stops: false } },
-  { id: "S18", at: "the cursor's move", rule: { statement: /UPDATE crablet_automation_progress SET last_position/, side: "request" }, today: { recovers: false, stops: true } }
+  { id: "control", at: "no statement", rule: null },
+  { id: "S14", at: "a read of decide", rule: { statement: /^SELECT 'a read of decide'/, side: "request" } },
+  { id: "S15", at: "a statement of its command", rule: { statement: APPEND, side: "request" } },
+  { id: "S16", at: "its command's COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: APPEND, side: "request" } },
+  { id: "S17", at: "the answer to its command's COMMIT", rule: { statement: /^COMMIT/, after: APPEND, side: "answer" } },
+  { id: "S18", at: "the cursor's move", rule: { statement: /UPDATE crablet_automation_progress SET last_position/, side: "request" } }
 ];
 
 const run = async (scenario: Scenario) => {
@@ -67,7 +66,7 @@ const run = async (scenario: Scenario) => {
         };
         return yield* makeAutomationsProcessor({
           config: {
-            pollingIntervalMs: 100, batchSize: 10, backoffEnabled: false, backoffThreshold: 3, backoffMultiplier: 2, backoffMaxSeconds: 1, leaderElectionRetryIntervalMs: 200, maxErrors: 5
+            pollingIntervalMs: 100, batchSize: 10, backoffEnabled: false, backoffThreshold: 3, backoffMultiplier: 2, backoffMaxSeconds: 1, leaderElectionRetryIntervalMs: 200, maxErrors: 5, eventTimeoutMs: 2_000, databaseTimeoutMs: 2_000
           },
           automations: [reading],
           instanceId: `silent-${crypto.randomUUID()}`
@@ -89,7 +88,7 @@ const run = async (scenario: Scenario) => {
     },
     allHandled: async () => new Set(await confirmed()).size === given.length
   });
-  console.log(`DIAG ${scenario.id} automation, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}`);
+  console.log(`DIAG ${scenario.id} automation, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}, closed ${outcome.closedMs ?? "no"}`);
   // whatever happened: each trigger has its effect once, in order, and the automation did not give up
   assert.deepEqual(await confirmed(), given);
   const status = await direct.run(Effect.flatMap(SqlClient.SqlClient, (sql) => sql<{ status: string }>`SELECT status FROM crablet_automation_progress`));
@@ -99,6 +98,6 @@ const run = async (scenario: Scenario) => {
 
 describe("one connection of an automation's process goes silent (S14 to S18)", { concurrency: scenarios.length }, () => {
   for (const scenario of scenarios) {
-    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario), scenario.today); });
+    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario)); });
   }
 });

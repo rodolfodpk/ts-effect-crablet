@@ -35,6 +35,8 @@ export interface SilentConnectionOutcome {
   readonly recoveredMs: number | null;
   // How long `stop` took, or null when it had not ended while watched.
   readonly stoppedMs: number | null;
+  // How long closing the connections took after `stop`, or null when it had not ended while watched (or `stop` had not).
+  readonly closedMs: number | null;
 }
 
 // "Stuck" means no result for this long. The longest limit in the framework's way today is the driver's: 5 s for the answer to a cancel.
@@ -76,11 +78,13 @@ export const runSilentConnection = async (scenario: SilentConnectionScenario): P
 
     const stopping = processor.stop();
     const stoppedMs = await endedWithin(stopping, WATCH_MS);
-    outcome = { recoveredMs, stoppedMs };
+    const closing = stopping.then(() => processor.dispose());
+    const closedMs = stoppedMs === null ? null : await endedWithin(closing, WATCH_MS);
+    outcome = { recoveredMs, stoppedMs, closedMs };
 
     proxy.reset();
     assert.ok((await endedWithin(stopping, 20_000)) !== null, "`stop` does not end even after the connection was closed");
-    await processor.dispose();
+    assert.ok((await endedWithin(closing, 20_000)) !== null, "the connections do not close even after the network gave them up");
   } finally {
     await proxy.stop();
   }
@@ -95,17 +99,9 @@ export const runSilentConnection = async (scenario: SilentConnectionScenario): P
   return outcome;
 };
 
-// What a scenario must show. `today` is the behaviour of the code as it is, gaps included, so the test fails on the day one is closed. With EXPECT=target the
-// same scenarios are held to what the guarantees ask instead: it works again, and it stops.
-export interface ExpectedOutcome {
-  readonly recovers: boolean;
-  readonly stops: boolean;
-}
-
-export const assertOutcome = (outcome: SilentConnectionOutcome, today: ExpectedOutcome): void => {
-  const expected = process.env["EXPECT"] === "target" ? { recovers: true, stops: true } : today;
-  assert.deepEqual({ recovers: outcome.recoveredMs !== null, stops: outcome.stoppedMs !== null }, expected);
-};
+// What every scenario must show: it works again, and it stops.
+export const assertOutcome = (outcome: SilentConnectionOutcome): void =>
+  assert.deepEqual({ recovers: outcome.recoveredMs !== null, stops: outcome.stoppedMs !== null }, { recovers: true, stops: true });
 
 // A database of its own for one scenario, a copy of a migrated one on the same server: a module's leader lock is one for each database, so scenarios that run
 // at the same time need one each. Nothing may be connected to the one that is copied.

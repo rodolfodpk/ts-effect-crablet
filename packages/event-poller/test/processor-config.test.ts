@@ -43,6 +43,7 @@ describe("defaultPollingConfig", () => {
       backoffMultiplier: 2,
       backoffMaxSeconds: 10,
       maxErrors: 10,
+      databaseTimeoutMs: 15_000,
       leaderElectionRetryIntervalMs: 5_000
     });
   });

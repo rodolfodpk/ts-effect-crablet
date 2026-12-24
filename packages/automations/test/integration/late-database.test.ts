@@ -91,17 +91,16 @@ const setup = async (name: string, maxErrors: number) => {
   return { connInfo, start, give, allHandled, effects, expected, progress, slow };
 };
 
-const faults: ReadonlyArray<{ readonly id: string; readonly fault: Fault; readonly what: string; readonly counts: boolean }> = [
-  { id: "L07", fault: "lock", what: "another writer holds the lock its command's append needs", counts: true },
-  { id: "L08", fault: "slow", what: "a slow statement", counts: true },
-  // the engine's own reads find no connection either, before the handler: nothing is counted
-  { id: "L09", fault: "pool", what: "a full pool", counts: false }
+const faults: ReadonlyArray<{ readonly id: string; readonly fault: Fault; readonly what: string }> = [
+  { id: "L07", fault: "lock", what: "another writer holds the lock its command's append needs" },
+  { id: "L08", fault: "slow", what: "a slow statement" },
+  { id: "L09", fault: "pool", what: "a full pool" }
 ];
 
 describe("the database answers late while an automation works (L07 to L09)", { concurrency: true }, () => {
-  for (const { counts, fault, id, what } of faults) {
+  for (const { fault, id, what } of faults) {
     for (const length of ["short", "long"] as const) {
-      it(`${id}: ${what}, ${length === "short" ? "for a while" : "for as long as it takes to give up"}`, { timeout: 90_000 }, async () => {
+      it(`${id}: ${what}, ${length === "short" ? "for a while" : "for long"}`, { timeout: 90_000 }, async () => {
         const t = await setup(`late_${fault}_${length}`, maxErrorsFor(length));
         let resume = async () => {};
         const outcome = await runLateDatabase({
@@ -118,7 +117,7 @@ describe("the database answers late while an automation works (L07 to L09)", { c
         });
         console.log(`DIAG ${id} automation, ${what}, ${length}: counted ${outcome.counted}, gave up ${outcome.gaveUp}, recovered ${outcome.recoveredMs ?? "no"}`);
         assert.deepEqual(await t.effects(), t.expected());
-        assertLate(outcome, length, counts);
+        assertLate(outcome);
       });
     }
   }

@@ -1,5 +1,5 @@
 // Runs under Node (Testcontainers). Scenarios S06 to S13 and S25 to S30 of docs/history/plans/resilience-tests.md: one connection of the views' process goes
-// silent at a given statement, and every other one works, the leader's included, so no other process takes over. `today` is what the code does as it is.
+// silent at a given statement, and every other one works, the leader's included, so no other process takes over. It must work again, and stop.
 // A view stands for every module in S25 to S30, the statements of the engine they share.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import * as Schema from "effect/Schema";
 import { startTestDb, type ConnInfo, type TestDb } from "@crablet/test-support";
 import type { SilenceRule } from "@crablet/test-support/FaultProxy";
 import { runWith } from "@crablet/test-support/RunWith";
-import { assertOutcome, copyDatabase, runSilentConnection, type ExpectedOutcome } from "@crablet/test-support/SilentConnection";
+import { assertOutcome, copyDatabase, runSilentConnection } from "@crablet/test-support/SilentConnection";
 import { EventStore, EventStoreLive, type StoredEvent } from "@crablet/eventstore";
 import { defineEvent } from "@crablet/eventstore/Event";
 import { ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
@@ -35,29 +35,27 @@ interface Scenario {
   readonly id: string;
   readonly at: string;
   readonly rule: SilenceRule | null;
-  readonly today: ExpectedOutcome;
   // The batch under which the connection goes silent fails, once.
   readonly fails?: true;
   readonly projector?: "plain" | "transactional";
 }
-const stuck = { recovers: false, stops: false };
 const APPLY = /INSERT INTO silent_view/;
 const scenarios: ReadonlyArray<Scenario> = [
-  { id: "control", at: "no statement", rule: null, today: { recovers: true, stops: true } },
-  { id: "S06", at: "BEGIN", rule: { statement: /^BEGIN/, side: "request" }, today: stuck },
-  { id: "S07", at: "the projector's statement", rule: { statement: APPLY, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S08", at: "the cursor's move", rule: { statement: /UPDATE crablet_view_progress SET last_position/, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S09", at: "the COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: APPLY, side: "request" }, today: stuck },
-  { id: "S10", at: "the answer to the COMMIT", rule: { statement: /^COMMIT/, after: APPLY, side: "answer" }, today: stuck },
-  { id: "S11", at: "the ROLLBACK after the projector failed", rule: { statement: /^ROLLBACK$/, after: APPLY, side: "request" }, fails: true, today: stuck },
-  { id: "S12", at: "RELEASE SAVEPOINT", rule: { statement: /^RELEASE SAVEPOINT/, side: "request" }, projector: "transactional", today: stuck },
-  { id: "S13", at: "ROLLBACK TO SAVEPOINT", rule: { statement: /^ROLLBACK TO SAVEPOINT/, side: "request" }, projector: "transactional", fails: true, today: stuck },
-  { id: "S25", at: "reading the status", rule: { statement: /^SELECT status FROM/, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S26", at: "registering the processor", rule: { statement: /^INSERT INTO crablet_view_progress/, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S27", at: "reading the cursor", rule: { statement: /^SELECT last_position/, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S28", at: "fetching the events", rule: { statement: /FROM crablet_events e WHERE/, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S29", at: "recording an error", rule: { statement: /SET error_count = error_count \+ 1/, side: "request" }, fails: true, today: { recovers: false, stops: true } },
-  { id: "S30", at: "resetting the error count", rule: { statement: /SET error_count = 0/, side: "request" }, today: { recovers: false, stops: true } }
+  { id: "control", at: "no statement", rule: null },
+  { id: "S06", at: "BEGIN", rule: { statement: /^BEGIN/, side: "request" } },
+  { id: "S07", at: "the projector's statement", rule: { statement: APPLY, side: "request" } },
+  { id: "S08", at: "the cursor's move", rule: { statement: /UPDATE crablet_view_progress SET last_position/, side: "request" } },
+  { id: "S09", at: "the COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: APPLY, side: "request" } },
+  { id: "S10", at: "the answer to the COMMIT", rule: { statement: /^COMMIT/, after: APPLY, side: "answer" } },
+  { id: "S11", at: "the ROLLBACK after the projector failed", rule: { statement: /^ROLLBACK$/, after: APPLY, side: "request" }, fails: true },
+  { id: "S12", at: "RELEASE SAVEPOINT", rule: { statement: /^RELEASE SAVEPOINT/, side: "request" }, projector: "transactional" },
+  { id: "S13", at: "ROLLBACK TO SAVEPOINT", rule: { statement: /^ROLLBACK TO SAVEPOINT/, side: "request" }, projector: "transactional", fails: true },
+  { id: "S25", at: "reading the status", rule: { statement: /^SELECT status FROM/, side: "request" } },
+  { id: "S26", at: "registering the processor", rule: { statement: /^INSERT INTO crablet_view_progress/, side: "request" } },
+  { id: "S27", at: "reading the cursor", rule: { statement: /^SELECT last_position/, side: "request" } },
+  { id: "S28", at: "fetching the events", rule: { statement: /FROM crablet_events e WHERE/, side: "request" } },
+  { id: "S29", at: "recording an error", rule: { statement: /SET error_count = error_count \+ 1/, side: "request" }, fails: true },
+  { id: "S30", at: "resetting the error count", rule: { statement: /SET error_count = 0/, side: "request" } }
 ];
 
 const run = async (scenario: Scenario) => {
@@ -89,7 +87,7 @@ const run = async (scenario: Scenario) => {
       Effect.gen(function* () {
         const projector = yield* scenario.projector === "transactional" ? makeTransactionalViewProjector(VIEW, apply) : plain;
         return yield* makeViewsProcessor({
-          config: { pollingIntervalMs: 100, backoffEnabled: false, leaderElectionRetryIntervalMs: 200 },
+          config: { pollingIntervalMs: 100, backoffEnabled: false, leaderElectionRetryIntervalMs: 200, batchTimeoutMs: 1_000, databaseTimeoutMs: 2_000 },
           views: viewsOf([projector], [viewSubscriptionOf(VIEW, { eventTypes: new Set([Happened.type]) })]),
           instanceId: `silent-${crypto.randomUUID()}`
         });
@@ -107,7 +105,7 @@ const run = async (scenario: Scenario) => {
     allHandled: async () => new Set(await applied()).size === given,
     beforeFault: () => { failNext = scenario.fails === true; }
   });
-  console.log(`DIAG ${scenario.id} view, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}`);
+  console.log(`DIAG ${scenario.id} view, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}, closed ${outcome.closedMs ?? "no"}`);
   // whatever happened: each event once, in order, and the view did not give up
   assert.deepEqual(await applied(), [1, 2, 3]);
   const status = await direct.run(Effect.flatMap(SqlClient.SqlClient, (sql) => sql<{ status: string }>`SELECT status FROM crablet_view_progress WHERE view_name = ${VIEW}`));
@@ -117,6 +115,6 @@ const run = async (scenario: Scenario) => {
 
 describe("one connection of a view's process goes silent (S06 to S13, S25 to S30)", { concurrency: scenarios.length }, () => {
   for (const scenario of scenarios) {
-    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario), scenario.today); });
+    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario)); });
   }
 });

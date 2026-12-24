@@ -1,5 +1,5 @@
 // Runs under Node (Testcontainers). Scenario S24 of docs/history/plans/resilience-tests.md: the outbox published a batch, and the connection that moves its
-// cursor goes silent; every other one works, the leader's included, so no other process takes over. `today` is what the code does as it is.
+// cursor goes silent; every other one works, the leader's included, so no other process takes over. It must work again, and stop.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
@@ -8,7 +8,7 @@ import { PgClient } from "@effect/sql-pg";
 import { startTestDb, type ConnInfo, type TestDb } from "@crablet/test-support";
 import type { SilenceRule } from "@crablet/test-support/FaultProxy";
 import { runWith } from "@crablet/test-support/RunWith";
-import { assertOutcome, copyDatabase, runSilentConnection, type ExpectedOutcome } from "@crablet/test-support/SilentConnection";
+import { assertOutcome, copyDatabase, runSilentConnection } from "@crablet/test-support/SilentConnection";
 import { EventStore, EventStoreLive } from "@crablet/eventstore";
 import { defineEvent } from "@crablet/eventstore/Event";
 import { ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
@@ -30,11 +30,10 @@ interface Scenario {
   readonly id: string;
   readonly at: string;
   readonly rule: SilenceRule | null;
-  readonly today: ExpectedOutcome;
 }
 const scenarios: ReadonlyArray<Scenario> = [
-  { id: "control", at: "no statement", rule: null, today: { recovers: true, stops: true } },
-  { id: "S24", at: "the cursor's move, after the publish", rule: { statement: /UPDATE crablet_outbox_topic_progress\s+SET last_position/, side: "request" }, today: { recovers: false, stops: true } }
+  { id: "control", at: "no statement", rule: null },
+  { id: "S24", at: "the cursor's move, after the publish", rule: { statement: /UPDATE crablet_outbox_topic_progress\s+SET last_position/, side: "request" } }
 ];
 
 const run = async (scenario: Scenario) => {
@@ -51,7 +50,7 @@ const run = async (scenario: Scenario) => {
     const handle = await runtime.runPromise(
       makeOutboxProcessor({
         config: {
-          pollingIntervalMs: 100, batchSize: 10, backoffEnabled: false, backoffThreshold: 3, backoffMultiplier: 2, backoffMaxSeconds: 1, leaderElectionRetryIntervalMs: 200, maxErrors: 5
+          pollingIntervalMs: 100, batchSize: 10, backoffEnabled: false, backoffThreshold: 3, backoffMultiplier: 2, backoffMaxSeconds: 1, leaderElectionRetryIntervalMs: 200, maxErrors: 5, databaseTimeoutMs: 2_000
         },
         topics: [defineTopic("silent-topic", { eventTypes: new Set([Happened.type]), publishers: ["silent"] })],
         instanceId: `silent-${crypto.randomUUID()}`
@@ -69,7 +68,7 @@ const run = async (scenario: Scenario) => {
     allHandled: async () => new Set(published).size === given
   });
   const repeats = published.length - given;
-  console.log(`DIAG ${scenario.id} outbox, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}, published again ${repeats}`);
+  console.log(`DIAG ${scenario.id} outbox, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}, closed ${outcome.closedMs ?? "no"}, published again ${repeats}`);
   // whatever happened: each event at least once, first in order
   assert.deepEqual([...new Set(published)], [1, 2, 3]);
   assert.equal(repeats, scenario.rule === null ? 0 : 1, "only the batch whose cursor did not move is published again");
@@ -78,6 +77,6 @@ const run = async (scenario: Scenario) => {
 
 describe("one connection of the outbox's process goes silent (S24)", { concurrency: scenarios.length }, () => {
   for (const scenario of scenarios) {
-    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario), scenario.today); });
+    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario)); });
   }
 });

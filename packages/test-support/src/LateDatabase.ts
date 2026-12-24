@@ -152,8 +152,6 @@ export const fillPool = async (run: <A, E>(effect: Effect.Effect<A, E, SqlClient
   };
 };
 
-// What a scenario must show today, whatever was measured before (docs/history/plans/resilience-tests.md, group L).
-export const assertLate = (outcome: LateDatabaseOutcome, length: FaultLength, counts: boolean): void => {
-  const gaveUp = counts && length === "long";
-  assert.deepEqual({ counted: outcome.counted, gaveUp: outcome.gaveUp, recovers: outcome.recoveredMs !== null }, { counted: counts, gaveUp, recovers: !gaveUp });
-};
+// What every scenario must show, however long the database was late: no failure counted, and the work goes on by itself.
+export const assertLate = (outcome: LateDatabaseOutcome): void =>
+  assert.deepEqual({ counted: outcome.counted, gaveUp: outcome.gaveUp, recovers: outcome.recoveredMs !== null }, { counted: false, gaveUp: false, recovers: true });

@@ -83,17 +83,16 @@ const setup = async (name: string, maxErrors: number, limits: Partial<typeof LAT
   return { connInfo, start, give, allHandled, effects, expected, progress, slow };
 };
 
-const faults: ReadonlyArray<{ readonly id: string; readonly fault: Fault; readonly what: string; readonly counts: boolean }> = [
-  { id: "L04", fault: "lock", what: "another session holds a lock on the view's table", counts: true },
-  { id: "L05", fault: "slow", what: "a slow statement", counts: true },
-  // the engine's own reads find no connection either, before the handler: nothing is counted
-  { id: "L06", fault: "pool", what: "a full pool", counts: false }
+const faults: ReadonlyArray<{ readonly id: string; readonly fault: Fault; readonly what: string }> = [
+  { id: "L04", fault: "lock", what: "another session holds a lock on the view's table" },
+  { id: "L05", fault: "slow", what: "a slow statement" },
+  { id: "L06", fault: "pool", what: "a full pool" }
 ];
 
 describe("the database answers late while a view works (L04 to L06)", { concurrency: true }, () => {
-  for (const { counts, fault, id, what } of faults) {
+  for (const { fault, id, what } of faults) {
     for (const length of ["short", "long"] as const) {
-      it(`${id}: ${what}, ${length === "short" ? "for a while" : "for as long as it takes to give up"}`, { timeout: 90_000 }, async () => {
+      it(`${id}: ${what}, ${length === "short" ? "for a while" : "for long"}`, { timeout: 90_000 }, async () => {
         const t = await setup(`late_${fault}_${length}`, maxErrorsFor(length));
         let resume = async () => {};
         const outcome = await runLateDatabase({
@@ -110,7 +109,7 @@ describe("the database answers late while a view works (L04 to L06)", { concurre
         });
         console.log(`DIAG ${id} view, ${what}, ${length}: counted ${outcome.counted}, gave up ${outcome.gaveUp}, recovered ${outcome.recoveredMs ?? "no"}`);
         assert.deepEqual(await t.effects(), t.expected());
-        assertLate(outcome, length, counts);
+        assertLate(outcome);
       });
     }
   }
@@ -119,7 +118,7 @@ describe("the database answers late while a view works (L04 to L06)", { concurre
     const t = await setup("late_unlimited", maxErrorsFor("long"), {});
     const outcome = await runLateDatabase({ ...t, length: "long", resume: async () => {}, begin: () => holdLock(t.connInfo, "LOCK TABLE late_view IN SHARE MODE") });
     assert.deepEqual(await t.effects(), t.expected());
-    assertLate(outcome, "long", false);
+    assertLate(outcome);
   });
 
   it("control: late and within the limits, it works and nothing is counted as a failure", { timeout: 60_000 }, async () => {

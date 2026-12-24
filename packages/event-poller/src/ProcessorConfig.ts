@@ -14,6 +14,9 @@ export interface PollingConfig {
   readonly backoffMaxSeconds: number;
   // Errors in a row before the processor is marked FAILED and stops.
   readonly maxErrors: number;
+  // How long the processor waits for each of its own statements: its status, its cursor, the events, and recording an error (ADR-0060). Past it the poll fails and
+  // the next one tries again; it does not count toward `maxErrors`, since no handler failed.
+  readonly databaseTimeoutMs: number;
   // How often a follower tries to take the module's leader lock; bounds the takeover after a crash.
   readonly leaderElectionRetryIntervalMs: number;
 }
@@ -28,6 +31,7 @@ export const defaultPollingConfig: PollingConfig = {
   backoffMultiplier: 2,
   backoffMaxSeconds: 10,
   maxErrors: 10,
+  databaseTimeoutMs: 15_000,
   leaderElectionRetryIntervalMs: 5_000
 };
 

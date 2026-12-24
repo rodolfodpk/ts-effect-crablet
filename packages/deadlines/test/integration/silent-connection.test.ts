@@ -1,5 +1,5 @@
 // Runs under Node (Testcontainers). Scenarios S19 to S23 of docs/history/plans/resilience-tests.md: one connection of the deadlines' process goes silent at a
-// given statement, and every other one works, the leader's included, so no other process takes over. `today` is what the code does as it is.
+// given statement, and every other one works, the leader's included, so no other process takes over. It must work again, and stop.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { DateTime, Effect, Layer, ManagedRuntime, Redacted } from "effect";
@@ -8,7 +8,7 @@ import { PgClient } from "@effect/sql-pg";
 import { startTestDb, type ConnInfo, type TestDb } from "@crablet/test-support";
 import type { SilenceRule } from "@crablet/test-support/FaultProxy";
 import { runWith } from "@crablet/test-support/RunWith";
-import { assertOutcome, copyDatabase, runSilentConnection, type ExpectedOutcome } from "@crablet/test-support/SilentConnection";
+import { assertOutcome, copyDatabase, runSilentConnection } from "@crablet/test-support/SilentConnection";
 import { EventStore, EventStoreLive } from "@crablet/eventstore";
 import { ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
 import { CommandExecutorLive } from "@crablet/commands";
@@ -30,17 +30,16 @@ interface Scenario {
   readonly id: string;
   readonly at: string;
   readonly rule: SilenceRule | null;
-  readonly today: ExpectedOutcome;
 }
 const APPEND = /append_events/;
 const RECORD = /DELETE FROM crablet_deadlines/;
 const scenarios: ReadonlyArray<Scenario> = [
-  { id: "control", at: "no statement", rule: null, today: { recovers: true, stops: true } },
-  { id: "S19", at: "a statement of its command", rule: { statement: APPEND, side: "request" }, today: { recovers: true, stops: true } },
-  { id: "S20", at: "the answer to its command's COMMIT", rule: { statement: /^COMMIT/, after: APPEND, side: "answer" }, today: { recovers: false, stops: false } },
-  { id: "S21", at: "a statement that records the firing", rule: { statement: RECORD, side: "request" }, today: { recovers: false, stops: true } },
-  { id: "S22", at: "the firing's COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: RECORD, side: "request" }, today: { recovers: false, stops: false } },
-  { id: "S23", at: "the answer to the firing's COMMIT", rule: { statement: /^COMMIT/, after: RECORD, side: "answer" }, today: { recovers: false, stops: false } }
+  { id: "control", at: "no statement", rule: null },
+  { id: "S19", at: "a statement of its command", rule: { statement: APPEND, side: "request" } },
+  { id: "S20", at: "the answer to its command's COMMIT", rule: { statement: /^COMMIT/, after: APPEND, side: "answer" } },
+  { id: "S21", at: "a statement that records the firing", rule: { statement: RECORD, side: "request" } },
+  { id: "S22", at: "the firing's COMMIT, which never arrives", rule: { statement: /^COMMIT/, after: RECORD, side: "request" } },
+  { id: "S23", at: "the answer to the firing's COMMIT", rule: { statement: /^COMMIT/, after: RECORD, side: "answer" } }
 ];
 
 const run = async (scenario: Scenario) => {
@@ -61,7 +60,7 @@ const run = async (scenario: Scenario) => {
     const handle = await runtime.runPromise(
       makeDeadlinesProcessor({
         commands: [ReleaseByKey],
-        config: { pollingIntervalMs: 100, leaderElectionRetryIntervalMs: 200, maxErrors: 5, fireTimeoutMs: 1_000 },
+        config: { pollingIntervalMs: 100, leaderElectionRetryIntervalMs: 200, maxErrors: 5, fireTimeoutMs: 1_000, databaseTimeoutMs: 2_000 },
         instanceId: `silent-${crypto.randomUUID()}`
       })
     );
@@ -80,7 +79,7 @@ const run = async (scenario: Scenario) => {
     },
     allHandled: async () => new Set(await released()).size === given.length && (await countOf(DeadlineFired.type)) === given.length
   });
-  console.log(`DIAG ${scenario.id} deadline, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}`);
+  console.log(`DIAG ${scenario.id} deadline, ${scenario.at}: recovered ${outcome.recoveredMs ?? "no"}, stopped ${outcome.stoppedMs ?? "no"}, closed ${outcome.closedMs ?? "no"}`);
   // whatever happened: each deadline has its effect once, in order, and one firing
   assert.deepEqual(await released(), given);
   assert.equal(await countOf(DeadlineFired.type), given.length);
@@ -89,6 +88,6 @@ const run = async (scenario: Scenario) => {
 
 describe("one connection of the deadlines' process goes silent (S19 to S23)", { concurrency: scenarios.length }, () => {
   for (const scenario of scenarios) {
-    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario), scenario.today); });
+    it(`${scenario.id}: at ${scenario.at}`, { timeout: 120_000 }, async () => { assertOutcome(await run(scenario)); });
   }
 });
