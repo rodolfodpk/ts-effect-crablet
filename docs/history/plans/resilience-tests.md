@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
-L and I are written; the other 37 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+L, I and P are written; the other 29 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -67,7 +67,7 @@ The tests use shorter settings and the same arithmetic, so that they take second
 
 ## The scenarios
 
-"Today" is what is known of the code as it is. Groups S, L and I are measured by their tests. Elsewhere, **Measured** comes from the experiments of 2026-12-23, one
+"Today" is what is known of the code as it is. Groups S, L, I and P are measured by their tests. Elsewhere, **Measured** comes from the experiments of 2026-12-23, one
 or two runs each, on a laptop, and *Expected* from reading the code, so it may be wrong. A dash means not known.
 
 ### S. One connection goes silent (30)
@@ -165,7 +165,8 @@ Not a decision: ADR-0060 is still proposed. "Today" in the tables above is the c
 What it does not solve:
 
 - **The pool does not close** in the 11 processor scenarios where `BEGIN`, `COMMIT`, `ROLLBACK` or a savepoint statement got no answer (S06, S09 to S13, S16, S17, S20, S22, S23).
-  `stop` ends, but closing the connections waits until the operating system gives the connection up, and until then it takes a place in the pool.
+  `stop` ends, but closing the connections waits until the operating system gives the connection up, and until then it takes a place in the pool. So the process
+  does not exit by itself (P05, P06).
 - **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
   holds back delivery on the whole server, the controls' included. Today the framework only warns when it is off.
 - **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
@@ -184,7 +185,19 @@ Two operating-system processes run the same module against one database, under l
 | P05, P06 | `SIGTERM` while a `COMMIT` is on a silent connection | The process exits within the bound of `stop` |
 | P07, P08 | `SIGSTOP` for longer than the lease, then `SIGCONT` | The other leads; the old one comes back as a follower and changes nothing |
 
-Today: – for all eight. P05 and P06 also show whether closing the pool waits for the silent connection.
+All eight are written (2026-12-24), in `process-signals.test.ts` of `@crablet/app`: an application on `Crablet.layer` under `NodeRuntime.runMain`, with a lease of
+2 s. Measured ten times each with the prototype, and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
+
+| | With the prototype | Without it |
+|---|---|---|
+| P01, P02 | The other works after 0.2 to 0.8 s | The same |
+| P03, P04 | It exits within 0.2 s; the other works after 0.2 to 0.7 s | The same |
+| P05, P06 | The other works after 2.2 to 2.8 s. **The process does not exit** until the network gives the connection up | **The other does not lead in 20 s**: the process hangs with the lock. It does not exit either |
+| P07, P08 | The other works after 2.1 to 2.9 s; the old one is a follower that can lead again | The same |
+
+So P05 and P06 miss what was expected of the process: `stop` ends and gives the lock back, and then closing the pool waits for the silent connection. An orchestrator
+kills the process at the end of its grace period (30 s by default in Kubernetes), which is safe: its work has already moved to the other. The tests hold the gap,
+and fail on the day it is closed.
 
 ### D. Postgres itself goes away (6)
 
@@ -334,8 +347,8 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Groups S, L and I done.**
-4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S and L.**
+3. The scenarios against the code as it is. **Groups S, L, I and P done.**
+4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L and P.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 

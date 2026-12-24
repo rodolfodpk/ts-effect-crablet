@@ -16,6 +16,7 @@
     "@crablet/modules": "workspace:*"
   },
   "devDependencies": {
+    "@effect/platform-node": "4.2.0",
     "@crablet/test-support": "workspace:*",
     "@crablet/views": "workspace:*",
     "@crablet/automations": "workspace:*",

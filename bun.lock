@@ -104,6 +104,7 @@
         "@crablet/processors-http": "workspace:*",
         "@crablet/test-support": "workspace:*",
         "@crablet/views": "workspace:*",
+        "@effect/platform-node": "4.2.0",
       },
     },
     "packages/automations": {
