@@ -2,8 +2,8 @@
 
 ## Status
 
-**Proposed** (2026-12-23, revised 2026-12-24 with what the tests measured). Nothing is merged. A prototype of decisions 1, 2, 3, 4, 7 and 8 exists on the
-local branch `test/exhaustion-and-slow-work`; decisions 5 and 6 are not built, and the gap below is open.
+**Proposed** (2026-12-23, revised 2026-12-24 with what the tests measured). Nothing is merged. A prototype of decisions 1, 2, 3, 4, 7, 8 and 9 exists on
+the local branch `feat/guarded-socket`; decisions 5 and 6 are not built.
 
 The maintainer approved the choices marked "(approved)" on 2026-12-23, and those marked "(approved 2026-12-24)" a day later. Those marked "(new)" come from the
 tests and are still to be approved. The record is accepted, changed or dropped after "Before accepting".
@@ -99,6 +99,15 @@ Each row was repeated ten times with the prototype. "Today" is one run for `SIGT
 8. **Closing the pool is waited for at most 5 s** (new), in `Crablet.layer`, for its pool and for the separate pool of the session connections. After that it logs a
    warning and goes on. Under `NodeRuntime.runMain` a process that was asked to stop then exits, and its connections end with it.
 
+9. **A connection whose server does not answer ends itself** (approved 2026-12-24; the default is new). `Crablet.layer` gives the driver a socket that closes when
+   something was sent and nothing came back for `answerTimeoutMs`, **60 s** by default. The statement fails with a `ConnectionError`, and the pool has its place
+   back. It applies to the pool and to the session connections, in the clear and over TLS. An idle connection, or one that listens, is not affected.
+   - **Why:** a wait that was left (decision 7) frees the caller, not the connection. Measured (C03, C04): when every connection of a pool had gone silent at a
+     `COMMIT`, all commands and modules of the process stood still, and its leader, whose own session still worked, kept the lock. With the default pool of 10 and
+     Linux's default settings that lasts about 15 minutes. With this limit at 2 s, six connections in a row, twice what the pool could spare, did not stop the view.
+   - **The limit is on the answer, not on the acknowledgement**: Node does not offer `TCP_USER_TIMEOUT`. So it must be longer than the longest statement, and above
+     `statement_timeout`. `"off"` is for a process with statements that have no bound, such as a report.
+
 **A command gets no total limit by default** (approved 2026-12-24). An application that wants one uses `Effect.timeout`, which now returns, and treats the outcome
 as unknown.
 
@@ -106,7 +115,9 @@ as unknown.
 
 - **Every database an application runs on needs `idle_in_transaction_session_timeout`**, a developer's and a test's included. The
   examples' compose files, the kind lab and the test databases set it.
-- **On a silent connection, a command whose caller has no timeout waits** until the operating system gives the connection up. That includes an HTTP request.
+- **No statement may take longer than `answerTimeoutMs`.** One that does is cut off though the server is well, a command's wait for a lock included. That is a limit on
+  a statement, not on a command: a command has several statements, and retries.
+- **On a silent connection, a command whose caller has no timeout waits for `answerTimeoutMs`**, an HTTP request included, and then fails with a `ConnectionError`.
 - **An upgrade can fail what used to pass.** A view batch or an automation event that takes more than 30 s now fails. The upgrade note says so, and how to
   raise the limit or lower `batchSize`.
 - **A handler that is slow for long can still stop its processor.** Ten of its own timeouts in a row, a little over 5 minutes with the defaults, mark it
@@ -118,23 +129,9 @@ as unknown.
   `fireTimeoutMs`: an automation's or a deadline's command would then end by the handler's timeout, which counts, and undo part of decision 3. To be settled
   when decision 5 is built.
 - **The limits are not exact.** Leaving a wait adds up to 2 s. With the defaults a view's batch is left after 47 s at most.
-- **A connection that was left takes a place in the pool** until the operating system gives it up. See the open gap below.
-- **A program that ends without a signal and without `process.exit`** still stays until then.
+- **A connection that was left takes a place in the pool for up to `answerTimeoutMs`.** Enough of them within that time still use the pool up, for that long.
+- **A program that ends without a signal and without `process.exit`** stays for up to that long too.
 - **The HTTP contract changes**: a new response on every command endpoint, so the descriptions in `docs/api/` are regenerated.
-
-### Open gap: a pool with no connection left
-
-Measured (C03, C04): when every connection of the pool went silent at a `BEGIN`, `COMMIT` or `ROLLBACK`, all commands and modules of the process stand still. The
-leader's own session still works, so it keeps the lock, and **no other process takes over**. Nothing is counted; the lag and the log are the only signs. It ends when
-the operating system gives the connections up (about 15 minutes with Linux's default settings) or the process is stopped. The default pool has 10 places. No event is
-lost, applied twice or skipped.
-
-Two ways to close it, for the maintainer to choose:
-
-- **A socket that ends itself when the server does not answer** (recommended). The driver takes a socket from the application (`stream`). Tried once: with six
-  connections in a row silent at `COMMIT`, twice what the pool could spare, the view went on by itself. It treats the cause, for commands and modules alike, and
-  the pool gets its place back. Its limit must be longer than the longest statement.
-- **A leader that gives its lock up when its pool has no connection.** Another process takes the modules over, but this one's commands stay without a connection.
 
 ## Before accepting
 
@@ -146,8 +143,7 @@ Two ways to close it, for the maintainer to choose:
 | A real process killed, stopped or frozen, with a silent `COMMIT` too | Done (P01 to P08) |
 | A request that is repeated during and after a fault is done once | Done (I01 to I10), before the prototype; they also pass with it, in the full suite |
 | A projector or a `decide` that never ends, with no database involved, and healthy work that is slower than its limit | Done (H01 to H03). A view's batch that is always slower than its limit stops the view |
-| `idle_in_transaction_session_timeout` off, and one connection after another going silent until the pool is empty | Done (C01 to C04). They show the open gap |
-| The open gap is closed, or accepted | To do |
+| `idle_in_transaction_session_timeout` off, and one connection after another going silent until the pool is empty | Done (C01 to C04). Without decision 9 the process stands still; with it, it goes on by itself |
 | Postgres restarts, crashes, or is away for 60 s | To do (D01 to D06) |
 | Random histories from many clients, checked against the consistency rules, faults included | To do (K01 to K16) |
 | An application does not start with the required setting off, and starts once it is set | Done |
@@ -166,5 +162,7 @@ Two ways to close it, for the maintainer to choose:
 - **Counting a lock or statement timeout toward `maxErrors`**, as this record first implied. A processor stops for good over a fault that has passed.
 - **`Effect.timeout` in the executor for every command.** The caller could not tell whether the command had committed, by default and without asking for it.
 - **Turning a lock timeout into a `Conflict`.** The simplest change, but it answers 409 for a decision that was never stale.
+- **A leader that gives its lock up when its pool has no connection**, instead of decision 9. Another process takes the modules over, but this one's commands stay
+  without a connection.
 - **`transaction_timeout`** (Postgres 17 and later). It bounds a whole transaction on the server, but ends the session, and a client whose connection is silent
   does not hear of it. To be weighed if the limits above are not enough.
