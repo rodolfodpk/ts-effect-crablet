@@ -52,6 +52,11 @@ input, encoded by the command's own input schema, with sorted keys. When the key
 The rule applies both where the executor checks before deciding (`EventStore.findDuplicate`) and where the append finds the key (a request that committed
 in between). Both see the same `Duplicate`, which now says what it matched.
 
+**An answer that appends nothing checks the key again** (added 2026-12-23). The first check and the load of the model are two statements, and the first
+request can commit between them. The repeat then decides on what its own request did, and was answered `InsufficientFunds` for a withdrawal that had been
+made. So before a command with a query key answers a refusal, a `noop(...)`, no events, or a failure of `resolve` (but not a database error), the key is
+looked up once more, and the rule above decides. An append needs no such check: it has its own. `byModel()` needs none either: its `decide` answers from one read.
+
 **A repeat answers with a marker.** For a query match, the marker is the latest event the key matched. For a repeat that `decide` answers, it is the newest
 event the decision read (`ProjectionResult.latest`, settled or not), and whatever made it "already done" is at or before that. The existing
 `lastPosition` and `lastTransactionId` fields carry it; no new field. Over HTTP, the `IDEMPOTENT` response's `marker` is a string, or null only when there
@@ -68,6 +73,7 @@ repeated `CloseWallet` is now `noop("ALREADY_CLOSED")` rather than `WalletNotFou
 - A retried request reads its own write.
 - `IdempotencyMismatch` is a framework error next to `Conflict`, in the executor's error type and on every command route in the OpenAPI description (the
   HTTP description is built from contracts, which do not know a command's `idempotentBy`).
+- A refusal or a no-op of a command with a query key costs one more query. A write costs nothing more.
 - Storage: 32 bytes per event of a command with a query key, NULL for the rest. The lookup that reports the matches runs only on a duplicate.
 - The fingerprint is a digest of input that the events already store in clear, so it reveals nothing new today. A future crypto-shredding feature must
   account for it (`Personal.ts`).

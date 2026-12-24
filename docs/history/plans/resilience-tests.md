@@ -197,7 +197,7 @@ A client that gets no answer sends its request again. So the moments that matter
 
 | | What is repeated | When | Today |
 |---|---|---|---|
-| I01 | A request with a query key, many times at once, through two processes | the first is under way | **Found: a repeat can be answered `InsufficientFunds`** |
+| I01 | A request with a query key, many times at once, through two processes | the first is under way | Found and fixed: a repeat could be answered `InsufficientFunds` |
 | I02 | A request with `byModel()`, the same way | the first is under way | – |
 | I03 | One key for two different requests, both kinds of key | at once, and later | – |
 | I04 | A request whose repeat would be refused by now (the balance is spent) | much later | Right in 20 random runs, one at a time |
@@ -220,8 +220,8 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
   balance that its own request had already reduced, and a refusal is not checked again: only an append is.
 - **What is wrong and what is not:** the money moved once and the log is right. The answer is wrong: a client told "refused" may send a new request.
 - **Who meets it:** any client that repeats a request before the first has ended, after its own timeout for example.
-- **Not fixed.** It is outside ADR-0060, so it is the maintainer's to decide. A likely fix is to look the key up once more before answering a refusal, which
-  costs one query for each refusal and nothing for the rest.
+- **Fixed** (2026-12-23, [ADR-0034](../../adr/0034-a-repeat-must-be-the-same-request.md)): the key is looked up once more before any answer that appends
+  nothing. `repeat.test.ts` and `repeat-postgres.test.ts` reproduce it every time. I01 stays: it is the same race with two processes.
 
 ## How a test is written
 
@@ -280,5 +280,4 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 ## Decisions for the maintainer
 
-1. The gap found while building the tools: fix it now, or after the scenarios?
-2. Whether a command's caller should have a time bound, once S01 to S05 are measured.
+1. Whether a command's caller should have a time bound, once S01 to S05 are measured.

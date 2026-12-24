@@ -70,7 +70,8 @@ recognises the repeat, with `idempotentBy` ([ADR-0034](../adr/0034-a-repeat-must
 | `byModel()` | the effect happens once per key (open wallet X, define course Y): the model shows whether it happened | `decide` returns `noop(...)` | `decide` fails with a domain error (`WalletAlreadyExists`, `409`) |
 
 For a query, the framework stores a fingerprint of the request with its events (SHA-256 of the command name and its encoded input) and compares it when the
-key matches. The same automation trigger delivered again is always "already done", even if the automation built the input differently the second time.
+key matches. It looks the key up before deciding, and again before an answer that appends nothing, so a repeat sent while the first request is under way is
+not refused for what that request did. The same automation trigger delivered again is always "already done", even if the automation built the input differently the second time.
 `byModel()` is checked on every write: the executor folds the command's own events into the model's state and runs `decide` again with the same input,
 which must answer `noop(...)`; if it appends again or fails, nothing is appended and the command dies with a message that names it. In a test,
 `assertRepeatHarmless(Command, input, history?)` (`@crablet/commands/testing/Scenario`) runs the command twice and fails if the repeat appends anything or

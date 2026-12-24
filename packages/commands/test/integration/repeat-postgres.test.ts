@@ -9,9 +9,9 @@ import { startTestDb, type TestDb } from "@crablet/test-support";
 import * as Crablet from "../support/CommandsLayer.ts";
 import { runWith } from "@crablet/test-support/RunWith";
 import { CommandExecutor } from "../../src/CommandExecutor.ts";
-import { byModel, defineCommand, emit } from "../../src/Command.ts";
+import { byModel, defineCommand, emit, fail } from "../../src/Command.ts";
 import { defineModel } from "../../src/Model.ts";
-import { IdempotencyMismatch } from "../../src/Errors.ts";
+import { DomainError, IdempotencyMismatch } from "../../src/Errors.ts";
 import { defineEvent } from "@crablet/eventstore/Event";
 import { EventStore } from "@crablet/eventstore";
 import * as Tag from "@crablet/eventstore/Tag";
@@ -49,6 +49,42 @@ const stored = (paymentId: string) =>
   );
 
 describe("a repeat must be the same request (ADR-0034, real Postgres)", () => {
+  it("a repeat that decided on what its own request did, committed after the repeat looked its key up, is already done and not refused", { timeout: 30_000 }, async () => {
+    class Spent extends DomainError("RPG_Spent", { kind: "conflict", fields: {} }) {}
+    const Payments = defineModel({ by: "payment_id", initial: () => ({ paid: 0 }) }).on(Paid, (s, d) => ({ paid: s.paid + d.amount }));
+    const payment = { paymentId: crypto.randomUUID(), amount: 10 };
+    const { first, repeat } = await run(
+      Effect.gen(function* () {
+        const executor = yield* CommandExecutor;
+        const lookedUp = yield* Deferred.make<void>();
+        const committed = yield* Deferred.make<void>();
+        const Repeat = defineCommand({
+          name: "rpg_pay",
+          input: payInput,
+          errors: [Spent],
+          idempotentBy: (c) => Paid.where({ payment_id: c.paymentId }),
+          resolve: () => Effect.andThen(Deferred.succeed(lookedUp, undefined), Deferred.await(committed)),
+          model: (c) => Payments.of({ id: c.paymentId }),
+          decide: (s, c) => (s.paid > 0 ? fail(new Spent()) : emit(Paid(c)))
+        });
+        const [repeat, first] = yield* Effect.all(
+          [Effect.exit(executor.run(Repeat, payment)), Effect.gen(function* () {
+            yield* Deferred.await(lookedUp);
+            const done = yield* executor.run(Pay, payment);
+            yield* Deferred.succeed(committed, undefined);
+            return done;
+          })],
+          { concurrency: 2 }
+        );
+        return { first, repeat };
+      })
+    );
+    assert.ok(Exit.isSuccess(repeat), String(repeat));
+    assert.equal(repeat.value.wasIdempotent, true);
+    assert.deepEqual(repeat.value.marker, first.marker);
+    assert.equal((await stored(payment.paymentId)).length, 1);
+  });
+
   it("stores the request's fingerprint, answers a repeat with the earlier write's marker, and refuses another request under the same key", { timeout: 30_000 }, async () => {
     const paymentId = crypto.randomUUID();
     const first = await run(Effect.flatMap(CommandExecutor, (x) => x.run(Pay, { paymentId, amount: 10 })));

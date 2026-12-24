@@ -3,17 +3,15 @@
 // The seed of the random choices is printed (SEED=n repeats them; how the clients interleave cannot be repeated, so a failed run is written to a file).
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { Client } from "pg";
 import * as Crablet from "@crablet/app";
 import type { OutboxPublisher } from "@crablet/outbox/OutboxPublisher";
 import { startTestDb, type TestDb } from "@crablet/test-support";
 import { applyAppMigrations } from "../support/applyAppMigrations.ts";
+import { assertRun } from "../support/consistency/assertRun.ts";
 import { checkRun } from "../support/consistency/checkRun.ts";
-import { runToJson, type Place, type Request, type Run, type ViewSample } from "../support/consistency/History.ts";
+import { type Place, type Request, type Run, type ViewSample } from "../support/consistency/History.ts";
 import { makeRecorder, readLog, sampleBalances } from "../support/consistency/recordRun.ts";
 import { startWalletAppForTest, type CoreServices, type RunningWalletApp } from "../support/startWalletAppForTest.ts";
 
@@ -91,8 +89,8 @@ const makeRun = async (): Promise<Run> => {
           : dice < 0.8 ? { kind: "withdraw", withdrawalId: id, walletId, amount }
           : { kind: "transfer", transferId: id, fromWalletId: walletId, toWalletId: pick(WALLETS.filter((w) => w !== walletId)), amount };
         sent.push(request);
-        // Never twice at once here: that finds a known gap about once in twenty runs (docs/history/plans/resilience-tests.md), which scenario I01 is for.
-        await client.send(request);
+        // sometimes twice at once, as an impatient client does
+        await Promise.all(random() < 0.2 ? [client.send(request), client.send(request)] : [client.send(request)]);
       }
     }
   }));
@@ -117,12 +115,7 @@ const makeRun = async (): Promise<Run> => {
 describe("the consistency checker on the real wallet", () => {
   it(`${CLIENTS} clients over ${WALLETS.length} wallets (seed ${SEED}): no violation, and the same run tampered with has`, { timeout: 90_000 }, async () => {
     const run = await makeRun();
-    const violations = checkRun(run);
-    if (violations.length > 0) {
-      const file = path.join(mkdtempSync(path.join(tmpdir(), "crablet-run-")), "run.json");
-      writeFileSync(file, runToJson(run));
-      assert.fail(`${violations.length} violations; the run is in ${file}\n${violations.slice(0, 10).map((v) => `${v.rule}: ${v.detail}`).join("\n")}`);
-    }
+    assertRun(run);
 
     // the run was worth checking: every answer the rules are about was given
     const answers = Object.groupBy(run.operations, (o) => o.answer.kind);
