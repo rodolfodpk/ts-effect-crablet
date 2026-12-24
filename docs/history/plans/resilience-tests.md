@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
-**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S
-and I are written; the other 49 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
+L and I are written; the other 37 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -67,7 +67,7 @@ The tests use shorter settings and the same arithmetic, so that they take second
 
 ## The scenarios
 
-"Today" is what is known of the code as it is. Groups S and I are measured by their tests. Elsewhere, **Measured** comes from the experiments of 2026-12-23, one
+"Today" is what is known of the code as it is. Groups S, L and I are measured by their tests. Elsewhere, **Measured** comes from the experiments of 2026-12-23, one
 or two runs each, on a laptop, and *Expected* from reading the code, so it may be wrong. A dash means not known.
 
 ### S. One connection goes silent (30)
@@ -129,12 +129,21 @@ The server's `lock_timeout` and `statement_timeout`, and the pool's `acquireTime
 
 | | Part | Another session holds a lock | A slow statement | A full pool |
 |---|---|---|---|---|
-| L01–L03 | Command | **Measured: `LockTimeoutError`** | **Measured: `StatementTimeoutError`** | **Measured: `ConnectionError`** |
-| L04–L06 | View | – | – | – |
-| L07–L09 | Automation | – | – | – |
-| L10–L12 | Deadline | – | – | – |
+| L01–L03 | Command | `LockTimeoutError`, no event | `StatementTimeoutError`, no event | `ConnectionError`, no event |
+| L04–L06 | View | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
+| L07–L09 | Automation | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
+| L10–L12 | Deadline | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
 
-L01–L03 exist as `wait-limits.test.ts` on the branch `docs/query-timeouts`, and are brought over.
+All twelve are written (2026-12-24): L01 to L03 in `wait-limits.test.ts` (commands), the rest in `late-database.test.ts` of `views`, `automations` and
+`deadlines`. L04 to L12 run twice: with a fault that ends in time, and with one that lasts as long as the processor takes to give up. Consistency held in all.
+
+- **A short fault passes by itself.** The work was handled within 0.2 s of its end.
+- **A long one stops the processor for good.** A lock or a slow statement that outlasts `maxErrors` failures in a row marks it `FAILED`. When the database is
+  well again it stays stopped until an operator resumes it. With the default 10 failures and a `lock_timeout` of 5 s, that is about a minute.
+- **With no limit, the same lock is only a wait.** The view counts nothing and goes on when the lock is free. So setting `lock_timeout` for the processors'
+  connections, which guards the commands, makes a long lock worse for them.
+- **A full pool never stops one,** because the engine's own reads find no connection first, and those are not counted.
+- **Slow and within the limits is not a failure:** a control for each module.
 
 ### P. A real process is signalled (8)
 
@@ -297,11 +306,13 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Groups S and I done.**
+3. The scenarios against the code as it is. **Groups S, L and I done.**
 4. A prototype of the limits, on a branch of its own, against the same scenarios.
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 
 ## Decisions for the maintainer
 
-1. Whether a command's caller should have a time bound, once S01 to S05 are measured.
+1. Whether a command's caller should have a time bound. S01 to S05 are measured: in four of the five its own timeout does not return.
+2. Whether a lock or statement timeout counts toward `maxErrors`. ADR-0060 (decision 3) counts the handler's own timeout, and says that a database that is slow
+   for long can stop a processor. L04, L05, L07, L08, L10 and L11 show that it also happens today, as soon as an operator sets the server's limits.
