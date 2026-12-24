@@ -1,10 +1,15 @@
-# Resilience tests: guarantees, time bounds and scenarios
+# Resilience and consistency tests: guarantees, time bounds and scenarios
 
 **Status:** proposed (2026-12-23), for the maintainer's review. No test of this plan is written yet.
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
-without exhaustive tests. This page says what "exhaustive" means here: a closed list of 63 scenarios, what each must show, and what is left out and why.
+without exhaustive tests. This page says what "exhaustive" means here: a closed list of 79 scenarios, what each must show, and what is left out and why.
 It comes before the tests, so that a result cannot choose its own criterion.
+
+There are two questions, and a system can pass one and fail the other:
+
+- **Resilience:** after a fault, does it work again, in time? Groups S, L, P, D, C and H.
+- **Consistency:** at every moment, during the fault too, is what it stored and what it answered right? Group K.
 
 ## What must hold
 
@@ -22,6 +27,22 @@ In every scenario, whatever fails:
 | The engine | No event is skipped. Only a failure of the handler counts toward `maxErrors`. |
 | Leadership | One session at most holds a module's lock. An old leader that comes back moves no cursor; the outbox may publish a batch again. |
 | The rest of the process | The other processors go on, and the pool gives connections again once the fault ends. |
+
+### Consistency, in terms a program can check
+
+Each rule is checked against the log and against a record of what every client asked, when, and what it was answered.
+
+| Rule | What it says |
+|---|---|
+| Serial decisions | Replay the log in its order, `(transaction_id, position)`: each event was a valid decision on what came before it in its boundary. |
+| Real time | A command that began after another was answered comes after it in the log, when their boundaries overlap. |
+| Answers match the log | "Done" means the events are there, once; a refusal means they are not. Each transaction of events has one row in the command audit. |
+| A view is a prefix of the log | **Whenever** it is read, a view equals the log applied up to the view's own cursor. Not only at the end, when everything has caught up. |
+| Reads are never silently stale | A strict read includes every write answered before it began, or it is a `503`. So a client's strict reads never go back in time. |
+| Delivery order | Every consumer gets the events it selects in log order, none skipped, and a cause before its effect. |
+
+**Not promised, so not tested:** two views read one after the other may stand at different points of the log. A `bounded` or `eventual` read may be stale.
+An append under no condition, or a `concurrent` one, is not a decision on the boundary's state, so "serial decisions" does not apply to it.
 
 One wait is by design: no event is delivered while an older write transaction is open. When a fault leaves one open on the server, every processor waits
 until `idle_in_transaction_session_timeout` ends it, so "the others go on" is measured from then.
@@ -140,6 +161,34 @@ Today: – for all six.
 | H02 | A `decide` that never ends | *Expected: stuck* |
 | H03 | Healthy work that takes longer than the proposed limit | Passes today. Shows what the limit would cost: is a batch that always takes longer marked `FAILED`? |
 
+### K. Consistency, with and without faults (16)
+
+What exists checks interleavings chosen by hand, and the data at the end of a run. This group runs random commands from many clients at once, over few
+entities so that they collide, and checks every rule above on the whole history.
+
+| | What runs | Fault | Rules |
+|---|---|---|---|
+| K01 | Commands of every shape: one model, `all(...)`, `resolve`, `idempotentBy`, a lifecycle guard | none | Serial decisions, answers |
+| K02 | The same, through two processes | none | Real time |
+| K03 | The same, with application transactions that take the locks in another order | lock timeouts and deadlocks | Serial decisions, answers |
+| K04 | The same | sessions ended at random (`pg_terminate_backend`) | Serial decisions, answers |
+| K05 | The same; a client with no answer repeats under its key | connections go silent | Answers, each effect once |
+| K06 | The same | one process gets `SIGKILL` | Answers, serial decisions |
+| K07 | The same, on the durable database | Postgres crashes and recovers | Every "done" is still there |
+| K08 | Views read all the time, with their cursor, in one snapshot | none | A view is a prefix |
+| K09 | The same | the views' leader changes, and a batch's connection goes silent | A view is a prefix |
+| K10 | A second view starts from zero while commands run | none | It ends equal to the first |
+| K11 | A client writes through one process and reads through another | none | Reads never stale |
+| K12 | The same | the views' leader changes | Right or `503`, never stale |
+| K13 | One client repeats strict reads across both processes | the views' leader changes | Never back in time |
+| K14 | Automation and outbox record what they are given | long transactions, and a change of leader | Delivery order |
+| K15 | A chain: a command, an automation's command, a view | `SIGKILL` between the steps | Each effect once, cause before effect |
+| K16 | K01, K05, K08 and K12 on code broken on purpose: no writer locks, a cursor of position only, no idempotency check, a view whose cursor commits apart, a read that does not wait | – | The checker finds **every** break |
+
+Today: – for all sixteen. The rules hold in the tests that exist, without the faults or without random histories.
+
+K16 decides whether the others mean anything: a checker that finds no break in broken code proves nothing about code that is right.
+
 ## How a test is written
 
 - **One scenario, two expectations.** The scenario returns what happened (recovered, after how long, errors counted, repeats, how `stop` went). One table
@@ -148,6 +197,8 @@ Today: – for all six.
   is not used: its result is green whether the test passes, fails or hangs.
 - **"Stuck" means** no recovery while watched for at least twice the longest limit involved. It does not prove "for ever".
 - **The fault is proved.** Each test asserts that the fault happened where it says: the proxy reports the statement it silenced.
+- **A failed history is kept.** The random choices come from a seed that is printed, but how the clients interleave cannot be replayed. So a failure
+  writes the whole history to a file, and the checker can be run on it again.
 - **A control for each group:** the same scenario without the fault passes.
 - **A defect outside ADR-0060** is reported to the maintainer on its own, before any fix.
 
@@ -158,11 +209,12 @@ Today: – for all six.
 | A proxy that cuts everything, or silences one connection at a chosen statement | `@crablet/test-support` | Replaces the copies in `leader-partition.test.ts` and `zombie-transaction.test.ts` |
 | A runner that starts a Node process, waits until it is ready, and signals it | `@crablet/test-support` | Knows no module; each package brings its own small program |
 | A durable test database that can restart in place | `@crablet/test-support` | The usual one runs with `fsync=off`, `synchronous_commit=off` and its data in memory, so a crash could lose confirmed writes by itself |
+| A recorder of what each client asked and was answered, and a checker of the rules | the tests of an example application | It needs a domain with rules to break, so it does not belong in a package below. The checker is a pure function, with unit tests of its own |
 
 ## Repetition and where it runs
 
-- **S, L, C and H** run in the integration suite, if they stay reliable there.
-- **P, D and the repetitions** run with a command of their own, by hand or on a schedule.
+- **S, L, C, H, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
+- **P, D, the rest of K and the repetitions** run with a command of their own, by hand or on a schedule.
 - **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
   about 14 % (95 % confidence). Neither shows that a failure is impossible.
 
@@ -176,6 +228,8 @@ Today: – for all six.
 | P for the outbox and the deadlines | They share the engine and the leader with the two that are tested. S covers what differs, their own writes. |
 | A silent connection between PgBouncer and Postgres | The driver sees only its own connection, as in S. How the pooler treats its side is the pooler's. |
 | Promoting a replica | Needs a cluster under test. `leader-replica.test.ts` checks that a leader leads only on a primary. |
+| `synchronous_commit=off`, or a failover to an asynchronous replica | Postgres itself loses commits it had confirmed, so no code above it can keep "done means stored". To be said in the operator's guide. |
+| Proof that no interleaving is wrong | Random histories find mistakes; they do not show there are none. |
 | A full disk, a clock that jumps, a corrupt database | Not waits on the database. |
 
 **Tested already, and not repeated:** a leader's session killed or cut, its takeover, a lost `LISTEN`, a full pool when taking the lock, two processors on
@@ -193,4 +247,5 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 ## Decisions for the maintainer
 
 1. The six time bounds, and whether a command's caller should have one.
-2. What is left out: anything there that must be in?
+2. The consistency rules: is any missing, or stricter than what the framework promises?
+3. What is left out: anything there that must be in?
