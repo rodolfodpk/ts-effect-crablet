@@ -10,8 +10,9 @@ export interface WalletProcess extends TestProcess {
 
 const script = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
 
-// `roles`: WALLET_ROLES, such as "api" or "api,views". The schema must be there already.
-export const startWalletProcess = async (connInfo: ConnInfo, roles: string): Promise<WalletProcess> => {
+// `roles`: WALLET_ROLES, such as "api" or "api,views". `session`: the direct connection for the leader locks and LISTEN when `connInfo` is a pooler's. The
+// schema must be there already.
+export const startWalletProcess = async (connInfo: ConnInfo, roles: string, session?: ConnInfo | undefined): Promise<WalletProcess> => {
   const child = await startTestProcess({
     script,
     env: {
@@ -21,6 +22,7 @@ export const startWalletProcess = async (connInfo: ConnInfo, roles: string): Pro
       WALLET_DB_NAME: connInfo.database,
       WALLET_DB_USER: connInfo.username,
       WALLET_DB_PASSWORD: connInfo.password,
+      ...(session === undefined ? {} : { WALLET_DB_SESSION_HOST: session.host, WALLET_DB_SESSION_PORT: String(session.port) }),
       WALLET_ROLES: roles,
       WALLET_MIGRATE: "off",
       WALLET_POLL_MS: "50",

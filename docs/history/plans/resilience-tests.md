@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
-L, I, P, C and H are written; the other 22 scenarios (D and K) are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+L, I, P, C, H and D are written; the other 16 scenarios (K) are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -204,8 +204,8 @@ gives by default (Kubernetes).
 
 ### D. Postgres itself goes away (6)
 
-The whole wallet runs under load, in two instances. At the end its data is checked against the log, with the checks the kind lab uses
-(`tools/chaos-ui/server/checks.ts`).
+The whole wallet runs under load, as two processes with every role. At the end its data is checked against the log, with the checks the kind lab uses
+(`tools/chaos-ui/server/checks.ts`), and what each client asked and was answered with the checker of the consistency rules.
 
 | | What happens | Connection |
 |---|---|---|
@@ -213,7 +213,23 @@ The whole wallet runs under load, in two instances. At the end its data is check
 | D03, D04 | A crash and its recovery (`pg_ctl stop -m immediate`, then start) | direct, PgBouncer |
 | D05, D06 | Down for 60 s, then back | direct, PgBouncer |
 
-Today: – for all six.
+All six are written (2026-12-24), in `postgres-goes-away.test.ts` of the wallet, on a durable database, with the prototype and its default limits. Behind
+PgBouncer the leader locks and `LISTEN` have a direct connection, as the guide says. Six runs of each, none failed. **Both processes worked again by themselves in all,**
+and consistency held: every write that was confirmed is there, and every request with no answer, repeated under its key, is there once. No processor was left with an
+error counted, a minute without a database included.
+
+| After Postgres accepted connections again | A command is done | A strict read is answered, and every module has a leader |
+|---|---|---|
+| D01, D03, D05, direct | 0.04 to 0.4 s | 0.3 to 1.0 s |
+| D02, D04, D06, through PgBouncer | **14.7 to 15.1 s** | 14.9 to 15.6 s |
+| D02 with PgBouncer's `server_login_retry` at 1 s (three runs) | 0.8 to 1.0 s | 1.0 to 1.1 s |
+
+- **The 15 s are PgBouncer's.** After a login to the server fails it does not try again for `server_login_retry`, 15 s by default, and refuses its clients
+  meanwhile. So a restart of half a second costs 15. The operator's guide now says so.
+- **While the database is away a command is answered quickly, with a `500`:** within 0.4 s with a direct connection. Through PgBouncer up to four requests a run got no
+  answer in the 10 s the client waited. A `500` does not tell a client that it may ask again: that is ADR-0060's decision 6 (a `503`), not built.
+- **What this does not show:** a host that vanishes without closing its connections (that is group S and the cuts of P), or a power loss. Docker's port
+  stays open while Postgres is down, so a connection is accepted and then closed, where a real host would refuse it.
 
 ### C. Settings and exhaustion (4)
 
@@ -350,7 +366,8 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
 ## Repetition and where it runs
 
 - **S, L, C, H, I, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
-- **P, D, the rest of K, and the repetitions** run with a command of their own, by hand or on a schedule.
+- **P and D** run there too. D is one file that takes two and a half minutes, beside the others.
+- **The rest of K, and the repetitions** run with a command of their own, by hand or on a schedule.
 - **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
   about 14 % (95 % confidence). Neither shows that a failure is impossible.
 
@@ -375,8 +392,8 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Groups S, L, I, P, C and H done.**
-4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C and H.**
+3. The scenarios against the code as it is. **Groups S, L, I, P, C, H and D done.**
+4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C, H and D.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 

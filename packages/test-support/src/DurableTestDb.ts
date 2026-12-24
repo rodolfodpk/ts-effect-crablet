@@ -30,7 +30,10 @@ export const startDurableTestDb = async (options: StartTestDbOptions = {}): Prom
 
   const pgCtl = async (...command: ReadonlyArray<string>): Promise<void> => {
     const result = await container.exec(["pg_ctl", "-w", "-t", "60", ...command], { user: "postgres" });
-    if (result.exitCode !== 0) throw new Error(`pg_ctl ${command.join(" ")} failed: ${result.output}`);
+    if (result.exitCode === 0) return;
+    // the reason is in the server's own log, which goes away with the container
+    const log = await container.exec(["sh", "-c", "tail -n 40 /tmp/postgres.log; cat \"$PGDATA/postmaster.pid\"; ps -o pid,ppid,stat,time,args"]);
+    throw new Error(`pg_ctl ${command.join(" ")} failed: ${result.output}\n${log.output}`);
   };
   // `-o` is one string that a shell splits again
   const quoted = args.map((arg) => `'${arg.replaceAll("'", `'\\''`)}'`).join(" ");

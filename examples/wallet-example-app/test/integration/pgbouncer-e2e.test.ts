@@ -18,7 +18,6 @@ import assert from "node:assert/strict";
 import { Effect, Layer, ManagedRuntime, Metric, Redacted } from "effect";
 import { PgClient } from "@effect/sql-pg";
 import { Client } from "pg";
-import { execFileSync } from "node:child_process";
 import { EventStoreLive } from "@crablet/eventstore";
 import { CommandAuditStoreLive } from "@crablet/commands/CommandAuditStore";
 import { VIEWS_LOCK_KEY } from "@crablet/views";
@@ -32,11 +31,12 @@ import { startTestDb, type TestDb } from "@crablet/test-support";
 import { dataChecks } from "../../../../tools/chaos-ui/server/checks.ts";
 import { startWalletAppForTest, type CoreServices, type RunningWalletApp } from "../support/startWalletAppForTest.ts";
 import { applyAppMigrations } from "../support/applyAppMigrations.ts";
+import { startPgBouncer, type PgBouncer } from "../support/startPgBouncer.ts";
 import { ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
 
 let db: TestDb;
 let probe: Client;
-let bouncer: { id: string; port: number };
+let bouncer: PgBouncer;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LOCKS = { outbox: OUTBOX_LOCK_KEY, views: VIEWS_LOCK_KEY, automations: AUTOMATIONS_LOCK_KEY };
 
@@ -46,30 +46,15 @@ const connect = async (port: number, host: string, user: string, database: strin
   return c;
 };
 
-// The database's address as the PgBouncer container sees it, as an IPv4 LITERAL. `host.docker.internal` (Docker Desktop) resolves to an IPv6 address as well, PgBouncer tries it first, gets
-// "Network unreachable", and waits `server_login_retry` (15 s) before the next attempt: it then opens one server connection every 15 s and runs everything on that one, serialised. The
-// earlier version of this test, and of the diagnostic, ran like that without anyone noticing (20 transactions of 300 ms took 6 s instead of 1).
-const hostIPv4 = (): string =>
-  execFileSync("docker", ["run", "--rm", "--add-host", "host.docker.internal:host-gateway", "--entrypoint", "sh", "edoburu/pgbouncer:latest", "-c", "getent ahostsv4 host.docker.internal | awk 'NR==1{print $1}'"]).toString().trim();
-
 before(async () => {
   db = await startTestDb();
   await applyAppMigrations(db.connInfo);
-  const id = execFileSync("docker", [
-    "run", "-d", "--rm", "-p", "127.0.0.1::5432", "--add-host", "host.docker.internal:host-gateway",
-    "-e", `DB_HOST=${hostIPv4()}`, "-e", `DB_PORT=${db.connInfo.port}`, "-e", `DB_USER=${db.connInfo.username}`, "-e", `DB_PASSWORD=${db.connInfo.password}`, "-e", `DB_NAME=${db.connInfo.database}`,
-    "-e", "POOL_MODE=transaction", "-e", "AUTH_TYPE=scram-sha-256", "-e", "DEFAULT_POOL_SIZE=8", "-e", "MIN_POOL_SIZE=8", "-e", "MAX_CLIENT_CONN=200", "-e", `ADMIN_USERS=${db.connInfo.username}`, "edoburu/pgbouncer:latest"
-  ]).toString().trim();
-  const port = Number(execFileSync("docker", ["port", id, "5432/tcp"]).toString().trim().split("\n")[0]!.split(":").pop());
-  bouncer = { id, port };
-  for (let i = 0; i < 100; i++) {
-    try { const c = await connect(port, "127.0.0.1", db.connInfo.username, db.connInfo.database, "ready"); await c.query("SELECT 1"); await c.end(); break; } catch { await sleep(200); }
-  }
+  bouncer = await startPgBouncer(db.connInfo);
   probe = await connect(db.connInfo.port, db.connInfo.host, db.connInfo.username, db.connInfo.database, "probe");
 }, { timeout: 180_000 });
 after(async () => {
   await probe.end();
-  try { execFileSync("docker", ["stop", "-t", "1", bouncer.id]); } catch { /* it removes itself */ }
+  bouncer.stop();
   await db.stop();
 });
 

@@ -175,6 +175,10 @@ The pods need a route and a credential to the direct endpoint; if the database o
 Applications that build the layers themselves provide `sessionClientsLayer(config)` (`@crablet/eventstore/SessionClients`) and `ViewProgressHubLive` finds it, and
 `ProcessConnectionsLive` (`@crablet/eventstore/ProcessConnections`), which holds the lock session and the LISTEN connection and which `Crablet.layer` provides ([ADR-0055](../../adr/0055-the-process-connections-are-a-service.md)).
 
+**Lower PgBouncer's `server_login_retry`.** After a login to the database fails, PgBouncer does not try again for 15 s by default, and refuses its clients meanwhile. Measured with the whole wallet
+under load: a restart of Postgres that took half a second kept every command failing for 15 s; with `server_login_retry = 1` it was 1 s, and with a direct connection under half a second. The
+application needs no restart in any of the cases (`examples/wallet-example-app/test/integration/postgres-goes-away.test.ts`).
+
 **RDS Proxy** does not break these but pins them: per the AWS documentation, LISTEN and session-level advisory locks pin a connection to the proxy, and transaction-level locks do not. `session` keeps
 those few connections off the proxy. Not tested against a real RDS Proxy. Aurora Limitless supports neither LISTEN nor RDS Proxy. After a failover of the direct endpoint the leader notices through its heartbeat
 and LISTEN reconnects with a wake-up for what it missed (tested locally, not against Aurora).
