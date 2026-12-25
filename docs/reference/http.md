@@ -45,7 +45,8 @@ The typed client is for **inside a product**. Between products, use the OpenAPI 
 | `404` | a domain error of kind `not_found` | a problem with the error's fields |
 | `409` | a domain error of kind `conflict`; a `Conflict` after the retries ran out | a problem; a DCB conflict has its own shape, with `violationCode` `DCB_VIOLATION` or `GUARD_VIOLATION` |
 | `422` | the request's id (`idempotentBy`) was already used by a different request | a problem with `violationCode` `IDEMPOTENCY_MISMATCH`; the earlier request stands. Send a new id for a new request ([ADR-0034](../adr/0034-a-repeat-must-be-the-same-request.md)) |
-| `500` | anything unexpected, including a stored event that cannot be read | a generic problem; the message is not echoed |
+| `500` | anything unexpected, including a stored event that cannot be read | a generic problem; the message is not echoed. Whether the command was applied is not known (a lost connection ends here): repeat it with the same request id |
+| `503` | the database was late: the server's `lock_timeout`, after the retries, or its `statement_timeout` ended the command | a problem with `retryAfterSeconds`, and the `Retry-After` header. The command was **not** applied: send the same request again |
 
 Every problem is `application/problem+json` (RFC 7807) and documented per command in the OpenAPI description.
 

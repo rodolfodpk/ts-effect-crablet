@@ -51,11 +51,17 @@ describe("the API description of the command routes", () => {
 
   test("failures: the framework's own on every route, a command's declared errors only on its own", () => {
     const statuses = (name: string) => Object.keys(post(name).responses).sort();
-    // open: bad payload 400, stale decision 409, a request id reused with a different body 422, unexpected 500
-    expect(statuses("open")).toEqual(["200", "201", "400", "409", "422", "500"]);
+    // open: bad payload 400, stale decision 409, a request id reused with a different body 422, unexpected 500, a database that is late 503
+    expect(statuses("open")).toEqual(["200", "201", "400", "409", "422", "500", "503"]);
     // deposit adds WalletNotFound (404); withdraw adds it and InsufficientFunds (kind invalid -> 400)
-    expect(statuses("deposit")).toEqual(["200", "201", "400", "404", "409", "422", "500"]);
-    expect(statuses("withdraw")).toEqual(["200", "201", "400", "404", "409", "422", "500"]);
+    expect(statuses("deposit")).toEqual(["200", "201", "400", "404", "409", "422", "500", "503"]);
+    expect(statuses("withdraw")).toEqual(["200", "201", "400", "404", "409", "422", "500", "503"]);
+  });
+
+  test("the 503 is one typed problem, with its Retry-After header", () => {
+    const late = post("open").responses["503"];
+    expect(late.content["application/problem+json"].schema).toEqual({ $ref: "#/components/schemas/CommandDatabaseLateEncoded" });
+    expect(late.headers["retry-after"]).toBeDefined();
   });
 
   test("problems are application/problem+json; a declared error is its own typed component", () => {

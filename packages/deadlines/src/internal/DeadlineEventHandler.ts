@@ -4,7 +4,7 @@ import { HandledPrefix, type EventHandler } from "@crablet/event-poller/EventHan
 import type { Command } from "@crablet/commands/Command";
 import { DeadlineScheduled, outcomeOfFailure, outcomeOfResult, type Firing } from "@crablet/commands/Deadline";
 import * as DeadlineMetrics from "@crablet/metrics-otel/DeadlineMetrics";
-import { waitAtMost } from "@crablet/eventstore/WaitLimit";
+import { knowingItsLimit, waitAtMost } from "@crablet/eventstore/WaitLimit";
 import type { ExecutionResult } from "@crablet/commands/ExecutionResult";
 import { withEventContext } from "./EventContext.ts";
 
@@ -40,7 +40,7 @@ export const makeDeadlineEventHandler = <R = never>(
         );
       }
       const input = yield* command.decodeInput(scheduled.input);
-      const outcome = yield* withEventContext(deadline, runDecoded(command, input)).pipe(
+      const outcome = yield* knowingItsLimit(fireTimeoutMs, withEventContext(deadline, runDecoded(command, input))).pipe(
         Effect.timeoutOrElse({
           duration: Duration.millis(fireTimeoutMs),
           orElse: () =>

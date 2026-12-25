@@ -64,7 +64,7 @@ backlog (many deadlines due at the same instant) drains at about `batchSize` per
 
 | Setting | Default | What it does |
 |---|---|---|
-| `fireTimeoutMs` | `30000` | How long one deadline's command may take, its conflict retries included, before the firing counts as a failure (and toward `maxErrors`). Without it a command that hangs would hold back the deadlines after it for good. A timed-out command may have committed, so the deadline fires again, and its command's `idempotentBy` answers the repeat. |
+| `fireTimeoutMs` | `30000` | How long one deadline's command may take, its retries included, before the firing counts as a failure (and toward `maxErrors`). Without it a command that hangs would hold back the deadlines after it for good. A timed-out command may have committed, so the deadline fires again, and its command's `idempotentBy` answers the repeat. |
 
 A single view, automation or topic publisher can override `pollingIntervalMs`, `batchSize` and the four backoff settings of its own; `maxErrors` and the leader retry
 belong to the module (the leader retry is not part of a processor's config at all: there is one leader lock per module). A module's processors can be stopped at run time by pausing them ([runbooks](../guides/operate/runbooks.md)), and a process starts only some

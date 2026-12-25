@@ -6,7 +6,7 @@ import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
 import { makeInMemoryEventStore, type InMemoryEventStore } from "@crablet/eventstore/testing/InMemoryEventStore";
 import { fixedClock } from "@crablet/eventstore/testing/EventStoreScenario";
 import type { Command, RawInput } from "../Command.ts";
-import { runHandler, withConflictRetry } from "../CommandExecutor.ts";
+import { runHandler, withRetries } from "../CommandExecutor.ts";
 import { checkDeadlineCommands, DeadlineFired, DeadlineScheduled, outcomeOfFailure, outcomeOfResult, type FiredDeadline } from "../Deadline.ts";
 import type { IdempotencyMismatch, InvalidInput } from "../Errors.ts";
 import type { ExecutionResult } from "../ExecutionResult.ts";
@@ -95,7 +95,7 @@ const scenarioOver = (store: InMemoryEventStore, atMs: number | null): Scenario 
       const attempt = store.transaction(
         Effect.flatMap(runHandler(command.handler, input), (result) => (result.wasIdempotent ? Effect.fail(new RolledBackIdempotent(result)) : Effect.succeed(result)))
       );
-      return yield* withConflictRetry(command.retries, attempt).pipe(
+      return yield* withRetries(command.retries, attempt).pipe(
         Effect.catch((error) => (error instanceof RolledBackIdempotent ? Effect.succeed(error.result) : Effect.fail(error)))
       );
     }).pipe(Effect.provide(store.layer));

@@ -49,7 +49,7 @@ const run = <E>(results: ReadonlyArray<Effect.Effect<ExecutionResult, E>>, corre
   const name = `outcome-test-${++n}`;
   let span: Tracer.Span | undefined;
   let i = 0;
-  // the attempts: each takes the next result, and a Conflict is retried as the executor's withConflictRetry does
+  // the attempts: each takes the next result, and a Conflict is retried as the executor's withRetries does
   const program = reportExecution({ name, retries: results.length - 1 }, (countAttempt) =>
     Effect.retry(
       countAttempt(Effect.flatMap(Effect.currentSpan.pipe(Effect.orDie), (s) => ((span = s), results[i++]!))),

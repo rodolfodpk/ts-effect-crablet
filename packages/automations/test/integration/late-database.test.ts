@@ -30,7 +30,7 @@ after(async () => { await db.stop(); });
 
 const connection = (at: ConnInfo) => ({ host: at.host, port: at.port, database: at.database, username: at.username, password: Redacted.make(at.password) });
 
-const setup = async (name: string, maxErrors: number) => {
+const setup = async (name: string, maxErrors: number, eventTimeoutMs?: number | undefined) => {
   const connInfo = await copyDatabase(db.connInfo, name);
   const direct = runWith(() => Layer.provideMerge(EventStoreLive, PgClient.layer(connection(connInfo))));
   // how long the statement that is made slow runs, in seconds
@@ -66,7 +66,7 @@ const setup = async (name: string, maxErrors: number) => {
         });
         return yield* makeAutomationsProcessor({
           config: {
-            pollingIntervalMs: 100, batchSize: 10, backoffEnabled: false, backoffThreshold: 3, backoffMultiplier: 2, backoffMaxSeconds: 1, leaderElectionRetryIntervalMs: 200, maxErrors
+            pollingIntervalMs: 100, batchSize: 10, backoffEnabled: false, backoffThreshold: 3, backoffMultiplier: 2, backoffMaxSeconds: 1, leaderElectionRetryIntervalMs: 200, maxErrors, eventTimeoutMs
           },
           automations: [defineAutomation(AUTOMATION, Confirm).on(OrderPlaced, (d) => ({ orderId: d.orderId }))],
           instanceId: name
@@ -121,6 +121,16 @@ describe("the database answers late while an automation works (L07 to L09)", { c
       });
     }
   }
+
+  // The command would be tried four times, for 2 s in all (`LOCK_MS` is 0.5 s). The limit ends it before, and that would count toward `maxErrors`.
+  it("L07: the same lock for long, with a limit that its retries do not fit in: it stops trying in time, so nothing is counted", { timeout: 90_000 }, async () => {
+    const t = await setup("late_lock_short_limit", maxErrorsFor("long"), 1_800);
+    const outcome = await runLateDatabase({
+      ...t, length: "long", resume: async () => {}, begin: () => holdWriterLock(t.connInfo, OrderConfirmed.type, "order_id=order-2")
+    });
+    assert.deepEqual(await t.effects(), t.expected());
+    assertLate(outcome);
+  });
 
   it("control: late and within the limits, it works and nothing is counted as a failure", { timeout: 60_000 }, async () => {
     const t = await setup("late_within", maxErrorsFor("long"));

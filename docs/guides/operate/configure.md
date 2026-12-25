@@ -70,17 +70,25 @@ connection whose server has not answered for `answerTimeoutMs`, **60 s** by defa
 (15 s to start from), and raise `answerTimeoutMs` for a process that runs longer statements, a report for example. An idle connection is not affected, nor is one
 that listens. What a `COMMIT` that was cut off did is not known, as with any connection that is lost: repeat the request under its idempotency key.
 
-## 8. Reads
+## 8. A database that is late
+
+Recommended on the application's role: **`lock_timeout`** and **`statement_timeout`**, so a command does not wait for ever. Keep `lock_timeout` above `deadlock_timeout` (1 s by
+default), so a deadlock is still reported as one, and well below an automation's `eventTimeoutMs` and a deadline's `fireTimeoutMs` (30 s by default); 5 s for the lock and 15 s
+for the statement are a start. A command that a lock timeout ended is run again, up to its `retries`, so with the default 3 its caller can wait about four times
+`lock_timeout`, and longer when one append waits for several locks. After that, and at once for a statement timeout, the command API answers `503` with
+`Retry-After`: nothing was applied. A view, an automation or a deadline that meets either tries again for as long as it takes, and is not marked `FAILED` for it.
+
+## 9. Reads
 
 The default is strict: a read waits up to 5 s for the views and answers `503` if they are behind. Keep it unless a page would rather show stale data
 than an error; then make that endpoint `bounded` ([read consistency](../../reference/http.md#read-consistency)).
 
-## 8. Migrations
+## 10. Migrations
 
 With more than one instance, apply migrations in a pre-deploy job, not at start-up: five pods applying at once failed in the kind lab, and Flyway with
 its lock passed three times out of three ([apply the migrations](run-in-production.md#1-apply-the-migrations)).
 
-## 9. Observability
+## 11. Observability
 
 Export the metrics (`OTEL_EXPORTER_OTLP_ENDPOINT` in the wallet), load the dashboard and its alerts, and keep the [runbooks](runbooks.md) next to
 them ([See it on a dashboard](dashboard.md)).

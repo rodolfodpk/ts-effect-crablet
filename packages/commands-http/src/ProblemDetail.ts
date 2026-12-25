@@ -12,13 +12,14 @@ import { kindOf, type DomainErrorKind, type ErrorKind, type KindedError } from "
 // (verified against a running server on Effect 4).
 //
 // One shared "bad request" shape covers every 400 case (invalid or malformed payload, malformed
-// correlation header), plus dedicated shapes for a DCB conflict (409) and the catch-all (500). A
+// correlation header), plus dedicated shapes for a DCB conflict (409), a database that is late (503) and the catch-all (500). A
 // command's own domain errors each get a response schema of their own (`problemSchemaOf` below).
 // Every problem is served as `application/problem+json` (RFC 7807's media type).
 
 export const CommandApiBadRequestType = "urn:crablet:problem:command-api:bad-request";
 export const CommandApiDcbConcurrencyType = "urn:crablet:problem:command-api:dcb-concurrency";
 export const CommandApiUnexpectedErrorType = "urn:crablet:problem:command-api:unexpected-error";
+export const CommandApiDatabaseLateType = "urn:crablet:problem:command-api:database-late";
 export const CommandApiIdempotencyMismatchType = "urn:crablet:problem:command-api:idempotency-mismatch";
 
 // One thing wrong with the request body: where (a path into it: property names and array indexes) and what, in the
@@ -199,6 +200,27 @@ export const problemSchemaOf = <E extends DeclaredDomainError>(error: E): Proble
   // type escape: see above
   return schema as unknown as ProblemBody<E>;
 };
+
+// The server's `lock_timeout` (after the retries) or `statement_timeout` ended the command (ADR-0060): it was rolled back, so nothing of it was applied, and the same
+// request can be sent again after `Retry-After`. Only these two. A lost connection stays the generic 500, a full pool with it: the command may have been applied.
+export class CommandDatabaseLate extends Schema.Class<CommandDatabaseLate>("CommandDatabaseLate")(
+  {
+    type: Schema.Literal(CommandApiDatabaseLateType),
+    title: Schema.Literal("Service Unavailable"),
+    status: Schema.Literal(503),
+    detail: Schema.Literal("The database took too long. The command was not applied: send it again."),
+    retryAfterSeconds: Schema.Int
+  },
+  { httpApiStatus: 503 }
+) {
+  static readonly instance = new CommandDatabaseLate({
+    type: CommandApiDatabaseLateType,
+    title: "Service Unavailable",
+    status: 503,
+    detail: "The database took too long. The command was not applied: send it again.",
+    retryAfterSeconds: 1
+  });
+}
 
 export class CommandApiUnexpectedError extends Schema.Class<CommandApiUnexpectedError>(
   "CommandApiUnexpectedError"

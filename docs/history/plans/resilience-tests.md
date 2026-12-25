@@ -129,7 +129,7 @@ The server's `lock_timeout` and `statement_timeout`, and the pool's `acquireTime
 
 | | Part | Another session holds a lock | A slow statement | A full pool |
 |---|---|---|---|---|
-| L01–L03 | Command | `LockTimeoutError`, no event | `StatementTimeoutError`, no event | `ConnectionError`, no event |
+| L01–L03 | Command | `LockTimeoutError` after its retries, no event | `StatementTimeoutError`, no event | `ConnectionError`, no event |
 | L04–L06 | View | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
 | L07–L09 | Automation | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
 | L10–L12 | Deadline | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
@@ -227,7 +227,7 @@ error counted, a minute without a database included.
 - **The 15 s are PgBouncer's.** After a login to the server fails it does not try again for `server_login_retry`, 15 s by default, and refuses its clients
   meanwhile. So a restart of half a second costs 15. The operator's guide now says so.
 - **While the database is away a command is answered quickly, with a `500`:** within 0.4 s with a direct connection. Through PgBouncer up to four requests a run got no
-  answer in the 10 s the client waited. A `500` does not tell a client that it may ask again: that is ADR-0060's decision 6 (a `503`), not built.
+  answer in the 10 s the client waited. A `500` does not tell a client that it may ask again: and should not: a lost connection may have been a `COMMIT`. ADR-0060's decision 6 (a `503`) is for a lock or statement timeout only.
 - **What this does not show:** a host that vanishes without closing its connections (that is group S and the cuts of P), or a power loss. Docker's port
   stays open while Postgres is down, so a connection is accepted and then closed, where a real host would refuse it.
 

@@ -1,6 +1,7 @@
-// Limits on waiting for the database (ADR-0060, prototype). `Effect.timeout` alone is not one: it interrupts, and then waits until the interruption has ended. The
+// Limits on waiting for the database (ADR-0060). `Effect.timeout` alone is not one: it interrupts, and then waits until the interruption has ended. The
 // driver runs BEGIN, COMMIT, ROLLBACK and the savepoint statements uninterruptibly, so on a connection that went silent that wait has no end.
-import { Data, Duration, Effect, Fiber, Layer, Scope } from "effect";
+import { Clock, Context, Data, Duration, Effect, Fiber, Layer, Scope } from "effect";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
 
 // How long an interrupted wait is given to end by itself: a healthy database cancels a statement and rolls back in milliseconds.
 const LEAVE_AFTER = Duration.seconds(2);
@@ -31,6 +32,24 @@ export const waitAtMost = <A, E, R>(limitMs: number, what: string, effect: Effec
     duration: Duration.millis(limitMs),
     orElse: () => Effect.fail(new DatabaseWaitTimedOut({ message: `${what} took longer than ${limitMs} ms` }))
   });
+
+// When whoever waits for the work around will stop waiting, in milliseconds of the `Clock`; null when nobody said.
+const WaitEndsAt = Context.Reference<number | null>("crablet/WaitEndsAt", { defaultValue: () => null });
+export const waitEndsAt: Effect.Effect<number | null> = Effect.service(WaitEndsAt);
+
+// `effect`, told that its caller waits for at most `limitMs` from now, or less when a caller further out said so. It limits nothing: the timeout around does. It lets
+// what is inside not begin something it has no time to end.
+export const knowingItsLimit = <A, E, R>(limitMs: number, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    const outer = yield* waitEndsAt;
+    const own = (yield* Clock.currentTimeMillis) + limitMs;
+    return yield* Effect.provideService(effect, WaitEndsAt, outer === null ? own : Math.min(outer, own));
+  });
+
+// The server ended a wait for a lock (`lock_timeout`), or a statement (`statement_timeout`): the database is late, nobody's code is at fault, and what the
+// transaction did is rolled back.
+export const isLockTimeout = (error: unknown): error is SqlError => isSqlError(error) && error.reason._tag === "LockTimeoutError";
+export const isDatabaseLate = (error: unknown): error is SqlError => isLockTimeout(error) || (isSqlError(error) && error.reason._tag === "StatementTimeoutError");
 
 // How long a pool is given to close. Longer than what the driver may still be waiting for by then: 5 s for the answer to a cancel.
 const CLOSE_WITHIN = Duration.seconds(5);

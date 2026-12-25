@@ -6,6 +6,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { CommandExecutor } from "@crablet/commands";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
 import { formatMarker } from "@crablet/eventstore/Marker";
+import { isDatabaseLate } from "@crablet/eventstore/WaitLimit";
 import { checkImplementations, executeEndpointName, listedCommands, makeCommandApi, makeCommandApiGroup } from "./CommandApi.ts";
 import type { Implementations } from "./CommandApi.ts";
 import type { AnyCommandContract } from "@crablet/commands/Contract";
@@ -14,7 +15,7 @@ import { apiDocsLayer, apiLayerOptions } from "./ApiDescription.ts";
 import type { CommandApiConfig } from "./CommandApiConfig.ts";
 import { defaultBasePath } from "./CommandApiConfig.ts";
 import { kindOf, type InputIssue } from "@crablet/commands/Errors";
-import { CommandApiBadRequest, CommandConflict, CommandApiUnexpectedError, CommandIdempotencyMismatch, domainProblemOf, isDomainProblemBody, type DomainProblemBody } from "./ProblemDetail.ts";
+import { CommandApiBadRequest, CommandConflict, CommandApiUnexpectedError, CommandDatabaseLate, CommandIdempotencyMismatch, domainProblemOf, isDomainProblemBody, type DomainProblemBody } from "./ProblemDetail.ts";
 
 // What the command group's layer needs, as the compiler derives it from `makeCommandApiGroupLive` below (not written by hand): the executor, which brings its
 // own event store, audit store and SQL client.
@@ -23,11 +24,12 @@ export type CommandApiRequirements = RequirementsOf<ReturnType<typeof makeComman
 
 // A command endpoint's failures are its declared problems; anything else (a framework-internal decode or encode error, an unrecognized value a handler
 // threw) becomes a generic 500, with the real message not echoed.
-// What a command endpoint fails with, as its description declares it: the framework's four problems, or a declared domain error's problem body.
-type CommandProblem = CommandApiBadRequest | CommandConflict | CommandIdempotencyMismatch | CommandApiUnexpectedError | DomainProblemBody;
+// What a command endpoint fails with, as its description declares it: the framework's five problems, or a declared domain error's problem body.
+type CommandProblem = CommandApiBadRequest | CommandConflict | CommandIdempotencyMismatch | CommandDatabaseLate | CommandApiUnexpectedError | DomainProblemBody;
 const toProblemDetail = (error: unknown): CommandProblem =>
   error instanceof CommandApiBadRequest || error instanceof CommandConflict || error instanceof CommandIdempotencyMismatch || error instanceof CommandApiUnexpectedError || isDomainProblemBody(error)
     ? error
+    : isDatabaseLate(error) ? CommandDatabaseLate.instance
     : CommandApiUnexpectedError.instance;
 
 const CORRELATION_HEADER = "x-correlation-id";
@@ -89,7 +91,7 @@ export const makeCommandApiGroupLive = <ApiId extends string, Groups extends Htt
       // validation above deliberately do not. A `Conflict` (a stale decision, after the retries) becomes a
       // 409 `CommandConflict` - it is never this command's own domain error. A declared domain error is presented by its KIND with its own fields (see
       // ProblemDetail.ts). Anything still unrecognized falls through, unchanged, to the terminal
-      // `toProblemDetail` catch-all below (a generic 500).
+      // `toProblemDetail` below (503 for a lock or statement timeout, or a generic 500).
       const executor = yield* CommandExecutor;
       const runExecute = executor.runDecoded(command, input).pipe(
         Effect.catchTag("Conflict", (e) =>
