@@ -161,7 +161,7 @@ describe("the recorder's reading of an answer", () => {
     expect(answerOf(409, { errorType: "WalletAlreadyExists" })).toEqual({ kind: "refused", why: "wallet_already_exists" });
     expect(answerOf(409, { violationCode: "DCB_VIOLATION" })).toEqual({ kind: "conflict" });
     expect(answerOf(422, { violationCode: "IDEMPOTENCY_MISMATCH" })).toEqual({ kind: "mismatch" });
-    expect(answerOf(500, {})).toEqual({ kind: "unknown" });
+    expect(answerOf(500, {})).toEqual({ kind: "unknown", why: "500 {}" });
   });
   test("an answer it does not know is an error, not a result", () => {
     expect(() => answerOf(400, { title: "Bad Request" })).toThrow("does not know");

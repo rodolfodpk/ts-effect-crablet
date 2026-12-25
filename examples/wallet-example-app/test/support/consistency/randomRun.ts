@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { Client } from "pg";
 import type { ConnInfo } from "@crablet/test-support";
 import { comparePlaces, type Request, type Run, type ViewSample } from "./History.ts";
-import { makeRecorder, readLog, sampleBalances } from "./recordRun.ts";
+import { makeRecorder, readLog, sampleBalances, walletBalances, type BalanceView } from "./recordRun.ts";
 
 // mulberry32: small, and the same numbers for the same seed
 export const randomFrom = (seed: number) => () => {
@@ -26,14 +26,17 @@ export interface RandomRunOptions {
   readonly wallets: number;
   // The process that is sent a request, by client and by how often the request was sent already.
   readonly writeTo: (client: number, attempt: number) => string;
-  readonly readFrom: (client: number) => string;
+  // By client and by how many reads it made before.
+  readonly readFrom: (client: number, nth: number) => string;
   // How long a client waits for an answer. A request with none is sent again under its key, until it has one.
   readonly timeoutMs?: number | undefined;
-  // What happens while the clients ask: the faults.
-  readonly meanwhile?: (() => Promise<void>) | undefined;
-  // Looks at the balance view and its cursor all the time.
-  readonly watchView?: boolean | undefined;
-  // Waits at the end until the view and the automation have everything, and holds them to it.
+  // How many of the requests open one more wallet, besides those that take the place of a closed one. Default: none.
+  readonly openings?: number | undefined;
+  // What happens while the clients ask: the faults. It is given the wallets that are open, which change.
+  readonly meanwhile?: ((open: ReadonlyArray<string>) => Promise<void>) | undefined;
+  // Looks at these views, each with its cursor, all the time.
+  readonly watch?: ReadonlyArray<BalanceView> | undefined;
+  // Waits at the end until the views (the balance view, unless `watch` names others) and the automation have everything, and holds them to it.
   readonly settles: boolean;
 }
 
@@ -52,7 +55,7 @@ export const randomRun = async (options: RandomRunOptions): Promise<Run> => {
   const recorder = makeRecorder();
   const samples: Array<ViewSample> = [];
   let faulting = options.meanwhile !== undefined;
-  let watching = options.watchView === true;
+  let watching = options.watch !== undefined;
   let failed = false;
   const orFail = async (work: Promise<void>) => {
     try { await work; } catch (error) { failed = true; throw error; }
@@ -61,7 +64,16 @@ export const randomRun = async (options: RandomRunOptions): Promise<Run> => {
   const open: Array<string> = Array.from({ length: options.wallets }, (_, n) => `w${n}`);
   let opened = open.length;
   const setup = recorder.client("setup", () => options.writeTo(0, 0), { timeoutMs: 20_000 });
-  for (const walletId of open) assert.equal((await setup.send({ kind: "open", walletId, owner: "owner", initialBalance: 100 })).kind, "created");
+  for (const walletId of open) {
+    // It repeats, as the clients do: what a scenario sets on the database holds from the start. Nothing is broken yet, though, so it says why.
+    for (let attempt = 1; ; attempt++) {
+      const answer = await setup.send({ kind: "open", walletId, owner: "owner", initialBalance: 100 });
+      if (answer.kind === "created" || (attempt > 1 && answer.kind === "repeated")) break;
+      const why = answer.kind === "unknown" ? answer.why : answer.kind;
+      console.log(`DIAG ${walletId} was not opened before the run: ${why}`);
+      assert.ok(answer.kind === "unknown" && attempt < 5, `${walletId} was not opened: ${why}`);
+    }
+  }
 
   const client = async (n: number) => {
     const random = randomFrom(options.seed * 1_000 + n);
@@ -77,14 +89,16 @@ export const randomRun = async (options: RandomRunOptions): Promise<Run> => {
         await sleep(20);
       }
     };
-    const reader = recorder.client(`client-${n}`, () => options.readFrom(n), { timeoutMs: 20_000 });
+    let reads = 0;
+    const reader = recorder.client(`client-${n}`, () => options.readFrom(n, reads++), { timeoutMs: 20_000 });
     const sent: Array<Request> = [];
     for (let i = 0; !failed && (i < options.requests || faulting); i++) {
       const id = `${n}-${i}`;
       const walletId = pick(open);
       const amount = 1 + Math.floor(random() * 60);
       const dice = random();
-      if (dice < 0.2) await reader.read(walletId);
+      if (random() < (options.openings ?? 0)) await send({ kind: "open", walletId: `more-${id}`, owner: "owner", initialBalance: amount });
+      else if (dice < 0.2) await reader.read(walletId);
       else if (dice < 0.3 && sent.length > 0) await send(pick(sent)); // a repeat, after others have moved the balance on
       else if (dice < 0.34 && sent.length > 0) {
         const other = pick(sent); // its key, for another request
@@ -113,8 +127,10 @@ export const randomRun = async (options: RandomRunOptions): Promise<Run> => {
   };
   const watch = () => withSql(options.db, async (sql) => {
     while (watching && !failed) {
-      const sample = await sampleBalances(sql);
-      if (sample !== null) samples.push(sample);
+      for (const view of options.watch ?? []) {
+        const sample = await sampleBalances(sql, view);
+        if (sample !== null) samples.push(sample);
+      }
       await sleep(2);
     }
   });
@@ -123,18 +139,20 @@ export const randomRun = async (options: RandomRunOptions): Promise<Run> => {
   try {
     await Promise.all([
       ...Array.from({ length: options.clients }, (_, n) => orFail(client(n))),
-      orFail((async () => { try { await options.meanwhile?.(); } finally { faulting = false; } })())
+      orFail((async () => { try { await options.meanwhile?.(open); } finally { faulting = false; } })())
     ]);
     if (options.settles) {
       await withSql(options.db, async (sql) => {
         for (const until = Date.now() + SETTLE_MS; ; await sleep(50)) {
           const { log } = await readLog(sql);
-          const sample = await sampleBalances(sql);
+          const ends: Array<ViewSample | null> = [];
+          for (const view of options.watch ?? [walletBalances]) ends.push(await sampleBalances(sql, view));
           const of = (type: string) => log.filter((e) => e.type === type).length;
           const last = log.filter((e) => MOVES.has(e.type)).reduce((a, b) => (comparePlaces(a.place, b.place) > 0 ? a : b));
-          const behind = sample === null || comparePlaces(sample.cursor, last.place) < 0;
+          const there = ends.filter((sample) => sample !== null && comparePlaces(sample.cursor, last.place) >= 0).flatMap((sample) => sample ?? []);
+          const behind = there.length < ends.length;
           if (!behind && of("WelcomeNotificationSent") === of("WalletOpened")) {
-            samples.push(sample);
+            samples.push(...there);
             return;
           }
           assert.ok(Date.now() < until, `not settled in ${SETTLE_MS} ms: ${behind ? "the view is behind" : "the view is there"}, ${of("WelcomeNotificationSent")} welcomes for ${of("WalletOpened")} wallets`);

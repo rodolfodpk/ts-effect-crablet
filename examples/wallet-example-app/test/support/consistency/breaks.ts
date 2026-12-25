@@ -24,6 +24,13 @@ export const noIdempotencyCheck = async (db: ConnInfo): Promise<void> => {
   await rewriteFunction(db, "crablet_items_duplicate", "IF p_items IS NULL OR", "IF TRUE OR p_items IS NULL OR");
 };
 
+// The database no longer refuses what a trigger did already.
+export const noTriggerBackstop = (db: ConnInfo): Promise<void> => withSql(db, async (sql) => { await sql.query("DROP INDEX idx_crablet_events_emit_key"); });
+
+// Postgres confirms a commit before it is on disk, so a crash can lose it.
+export const commitsNotDurable = (db: ConnInfo): Promise<void> =>
+  withSql(db, async (sql) => { await sql.query(`ALTER DATABASE ${sql.escapeIdentifier(db.database)} SET synchronous_commit = off`); });
+
 export interface BrokenClient {
   // Puts the broken client in the place of the one that a layer provides, for what is built on that layer: the modules and the reads, not the event store.
   readonly over: <Services, E>(layer: Layer.Layer<Services | SqlClient.SqlClient, E>) => Layer.Layer<Services | SqlClient.SqlClient, E>;

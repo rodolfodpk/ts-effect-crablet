@@ -28,7 +28,8 @@ export type Answer =
   // The framework says that nothing was written: a conflict out of retries.
   | { readonly kind: "conflict" }
   // No answer, or one that does not say: the write may be there or not.
-  | { readonly kind: "unknown" };
+  // `why`: what came instead, for whoever reads a run that failed; no rule looks at it.
+  | { readonly kind: "unknown"; readonly why?: string | undefined };
 
 export interface Operation {
   readonly client: string;

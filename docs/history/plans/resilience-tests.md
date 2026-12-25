@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
-L, I, P, C, H and D are written, and five of K's sixteen (K01, K05, K08, K12 and K16); the other 11 are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+L, I, P, C, H, D and K are written: all 89 scenarios. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -299,18 +299,31 @@ entities so that they collide, and checks every rule above on the whole history.
 
 K16 decides whether the others mean anything: a checker that finds no break in broken code proves nothing about code that is right.
 
-K01, K05, K08, K12 and K16 are written (2026-12-24), in `random-histories.test.ts` of the wallet, with the prototype. The other eleven are not. Requests are
+All sixteen are written (2026-12-24), with the prototype: those with no fault in `random-histories.test.ts` of the wallet, the others in
+`random-histories-faults.test.ts`. Requests are
 random (opening, deposit, withdrawal, transfer, closing, repeats, and one key for two requests), from 8 or 12 clients at once over 3 or 6 wallets.
-**No rule was broken in any run:**
+**No rule was broken in any of the 422 runs:**
 
 | | Runs | Requests | What happened in them |
 |---|---|---|---|
 | K01 | 50 | 23,393 | No fault; every request was answered |
-| K05 | 15 | 12,094 | 180 connections went silent; 374 requests got no answer and were sent again |
+| K02 | 30 | 14,137 | No fault, two processes |
+| K03 | 74 | 34,301 | 3,272 deadlocks; 10,867 requests got no answer, mostly at `lock_timeout`, and were sent again |
+| K04 | 10 | 5,021 | A session was ended every 0.1 s or so, for some 5 s in each run |
+| K05 | 15 | 12,094 | 180 connections went silent; 374 requests got no answer |
+| K06 | 18 | 31,256 | 90 processes were killed; 339 requests got no answer |
+| K07 | 18 | 12,426 | 54 crashes of Postgres; 5,120 requests got no answer |
 | K08 | 50 | 23,657 | The view was looked at 63,424 times, each with its own cursor |
+| K09 | 10 | 3,167 | The same, 14,738 times; 40 connections went silent at a batch's `COMMIT`, and 20 leaders were killed |
+| K10 | 44 | 14,071 | A second view started from zero while commands ran, and ended equal to the first |
+| K11 | 44 | 20,632, and 4,282 reads | No fault; read through the other process |
 | K12 | 15 | 5,233, and 1,053 reads | The leader of the views was killed 45 times |
+| K13 | 10 | 3,825, and 786 reads | The same, 30 times, with the reads through both processes in turn |
+| K14 | 17 | 11,095 | 102 leaders of the automation and the outbox were killed, with transactions left open for 0.4 s all the time |
+| K15 | 17 | 19,539 | 102 processes were killed, 68 of them between two steps of the chain |
 
-With 50 runs and no failure, a rate above about 6 % is ruled out for K01 and K08, and one above about 18 % for K05 and K12 (95 % confidence).
+What no failure in *n* runs rules out, with 95 % confidence, is a rate above about 3/*n*: 4 % for K03, 6 to 10 % for those with 30 to 50 runs, and only 16 to 26 % for those
+with 10 to 18.
 
 **K16: the same scenarios find every break, ten times out of ten, each in the first run:**
 
@@ -318,15 +331,24 @@ With 50 runs and no failure, a rate above about 6 % is ruled out for K01 and K08
 |---|---|---|---|
 | The writers do not lock | K01 | Serial decisions | 146 |
 | A request's key is not looked up | K05 | Idempotency | 77 |
+| Postgres confirms a commit before it is on disk | K07 | Answers match the log | 17 |
 | A view's cursor is a position alone | K08 | A view is a prefix | 287 |
 | A view's cursor commits apart from its batch | K08 | A view is a prefix | 399 |
 | A strict read does not wait | K12 | Reads are not stale | 206 |
+| The outbox's cursor is a position alone | K14 | Delivery order | 37 |
+| The automation does not recognise a repeat | K15 | Idempotency (two welcomes) | 1 |
+
+The third is not the framework's: with `synchronous_commit=off` a crash loses writes that a client was told were done, as [left out](#left-out-and-why) says. The
+other scenarios have no break of their own, so they rest on the ones above: they use the same checker and the same clients.
 
 - **K16 found a scenario that was too weak.** The first K08 did not notice the cursor of position alone in five runs: every command committed at once, so
   no event ever appeared behind one that was there. Now one command in five takes up to 0.1 s to commit, in the right code and in the broken one.
 - **K12 never saw a `503`.** The other process took over while each read still waited (5 s by default), so all were answered, and right. That a read gives up
   with a `503` and not with an old balance is shown by the tests of `views-http`, not here.
 - The checker learned the closing of a wallet, which no run had before.
+- **One `500` is not explained.** In one run of K03 besides the 74, on a busy machine, the opening of a wallet was answered `500` before the first fault, with
+  `lock_timeout` at 0.3 s. It did not come back in 70 more runs, nor in 708 openings made to look for it. Nothing was lost or done twice. A run now keeps why each
+  request got no answer.
 
 ### I. Idempotency (10)
 
@@ -393,9 +415,9 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
 
 ## Repetition and where it runs
 
-- **S, L, C, H, I, and a short K01, K05, K08, K12 and K16** run in the integration suite, if they stay reliable there.
+- **S, L, C, H, I, and a short K** run in the integration suite, if they stay reliable there.
 - **P and D** run there too. D is one file that takes two and a half minutes, beside the others.
-- **The rest of K, and the repetitions** run with a command of their own, by hand or on a schedule.
+- **The repetitions of K** are run by hand: `ROUNDS=50 node --test --test-name-pattern='K01: ' …/random-histories.test.ts`.
 - **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
   about 14 % (95 % confidence). Neither shows that a failure is impossible.
 
@@ -420,8 +442,8 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Groups S, L, I, P, C, H and D done; of K, five of sixteen.**
-4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C, H and D.**
+3. The scenarios against the code as it is. **Done, all 89.**
+4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C, H, D and K.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 
