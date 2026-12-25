@@ -2,11 +2,10 @@
 
 ## Status
 
-**Proposed** (2026-12-23, revised 2026-12-24 with what the tests measured). Nothing is merged. A prototype of decisions 1, 2, 3, 4, 7, 8 and 9 exists on
+**Accepted** (2026-12-25; proposed 2026-12-23, revised 2026-12-24 with what the tests measured). Not merged yet: decisions 1, 2, 3, 4, 7, 8 and 9 are built on
 the local branch `feat/guarded-socket`; decisions 5 and 6 are not built.
 
-The maintainer approved the choices marked "(approved)" on 2026-12-23, and those marked "(approved 2026-12-24)" a day later. Those marked "(new)" come from the
-tests and are still to be approved. The record is accepted, changed or dropped after "Before accepting".
+The maintainer approved some choices one by one on 2026-12-23 and 2026-12-24, as marked, and the rest with this record.
 
 ## Context
 
@@ -39,7 +38,12 @@ instead of the defaults. **Consistency held in every scenario**, with the protot
 | `SIGTERM` while a `COMMIT` gets no answer | The process does not exit and keeps the lock: no other process leads in 20 s | It exits after 7 s; the other works after 2.2 to 2.8 s |
 | `SIGTERM` with the whole network of the process cut | Not measured | It exits after 5 or 10 s; the other works after 2.2 to 2.7 s |
 
-Each row was repeated ten times with the prototype. "Today" is one run for `SIGTERM`; "stuck" is no recovery in 11 s, and in 40 s in one longer run.
+| Postgres stops, crashes, or is away for 60 s | Not measured | Commands work again 0.4 s after it is back, and everything within 1 s; through PgBouncer after about 15 s, its default `server_login_retry` (1 s when that is set to 1 s) |
+
+Random histories (group K) ran with the prototype only: 422 runs of many clients over a few wallets, most of them while locks, sessions, connections, processes or
+Postgres failed. No consistency rule was broken. The same checker found each of eight breaks made on purpose, ten times out of ten.
+
+Each row was repeated ten times with the prototype. The row of Postgres was repeated six times. "Today" is one run for `SIGTERM`; "stuck" is no recovery in 11 s, and in 40 s in one longer run.
 
 **Why a timeout alone is not a limit.** `Effect.timeout` interrupts, and then waits until the interruption has ended:
 
@@ -66,18 +70,18 @@ Each row was repeated ten times with the prototype. "Today" is one run for `SIGT
    - Views: `batchTimeoutMs`, around the projector's handling of the batch. The transaction around it (its `BEGIN`, cursor and `COMMIT`) is waited for at most
      `batchTimeoutMs + databaseTimeoutMs`.
    - Automations: `eventTimeoutMs`, around one event: its `decide` and the commands it decided. `decide` can hang as well as a command.
-   - Deadlines: recording a firing gets the existing `fireTimeoutMs`, as its command has (new).
+   - Deadlines: recording a firing gets the existing `fireTimeoutMs`, as its command has.
    - Each is an option of its module, like `publishTimeoutMs` and `fireTimeoutMs`, not of the shared `PollingConfig`: the outbox and the deadlines would
      otherwise be given a setting they do not use.
 
-3. **A handler's own timeout counts toward `maxErrors`** (approved); **a lock or statement timeout of the server does not** (new).
+3. **A handler's own timeout counts toward `maxErrors`** (approved); **a lock or statement timeout of the server does not**.
    - The first may be the handler's fault: a `decide` or a projector that hangs. The limit is therefore inside the handler, where the engine records what fails.
      A view's batch is rolled back and its cursor does not move. An automation's batch is delivered again; a command that had committed is answered by its
      `idempotentBy` or the backstop ([ADR-0035](0035-the-same-trigger-cannot-append-the-same-request-twice.md)).
    - The second says that the database is late. Counting it made `lock_timeout`, set to guard the commands, stop the processors for good. The batch is tried
      again for as long as it takes, and the lag shows it. The engine knows it by the `SqlError`: a handler that wraps it in an error of its own is counted.
 
-4. **The engine limits its own statements, for every module: `databaseTimeoutMs`, 15 s** (the default is new). Status, registration, cursor, fetch and the error
+4. **The engine limits its own statements, for every module: `databaseTimeoutMs`, 15 s**. Status, registration, cursor, fetch and the error
    count are outside the handler, so no module's option reaches them. Every module uses it, so it belongs to `PollingConfig`. One that takes too long fails the
    tick, and the next poll tries again. It does not count toward `maxErrors`: no handler failed.
 
@@ -89,17 +93,17 @@ Each row was repeated ten times with the prototype. "Today" is one run for `SIGT
 6. **The command API answers a lock or statement timeout with 503 and `Retry-After`** (approved, not built). Every other `SqlError` stays a 500. That includes a
    full pool: it arrives as a `ConnectionError`, as a lost `COMMIT` does, and the API must not suggest that both are equally safe to repeat.
 
-7. **A wait can be left** (new). An interrupted wait gets 2 s to end by itself, which is ample for a healthy database to cancel and roll back. After that the
+7. **A wait can be left**. An interrupted wait gets 2 s to end by itself, which is ample for a healthy database to cancel and roll back. After that the
    caller goes on, and the transaction ends in the background. The limits above, `stop` and the command executor all use it, so a caller's `Effect.timeout`
    returns. **What is left behind may still commit**, so only what is safe to do again is left:
    - a view's batch: its cursor moves in the same transaction, and only from where the batch started
      ([ADR-0032](0032-the-cursor-moves-only-from-where-its-batch-started.md));
    - a command: its outcome is not known to the caller, who repeats it only under the same idempotency key.
 
-8. **Closing the pool is waited for at most 5 s** (new), in `Crablet.layer`, for its pool and for the separate pool of the session connections. After that it logs a
+8. **Closing the pool is waited for at most 5 s**, in `Crablet.layer`, for its pool and for the separate pool of the session connections. After that it logs a
    warning and goes on. Under `NodeRuntime.runMain` a process that was asked to stop then exits, and its connections end with it.
 
-9. **A connection whose server does not answer ends itself** (approved 2026-12-24; the default is new). `Crablet.layer` gives the driver a socket that closes when
+9. **A connection whose server does not answer ends itself** (approved 2026-12-24; its default, 60 s, 2026-12-25). `Crablet.layer` gives the driver a socket that closes when
    something was sent and nothing came back for `answerTimeoutMs`, **60 s** by default. The statement fails with a `ConnectionError`, and the pool has its place
    back. It applies to the pool and to the session connections, in the clear and over TLS. An idle connection, or one that listens, is not affected.
    - **Why:** a wait that was left (decision 7) frees the caller, not the connection. Measured (C03, C04): when every connection of a pool had gone silent at a
@@ -133,7 +137,7 @@ as unknown.
 - **A program that ends without a signal and without `process.exit`** stays for up to that long too.
 - **The HTTP contract changes**: a new response on every command endpoint, so the descriptions in `docs/api/` are regenerated.
 
-## Before accepting
+## What was checked
 
 | Check | State |
 |---|---|
@@ -144,8 +148,8 @@ as unknown.
 | A request that is repeated during and after a fault is done once | Done (I01 to I10), before the prototype; they also pass with it, in the full suite |
 | A projector or a `decide` that never ends, with no database involved, and healthy work that is slower than its limit | Done (H01 to H03). A view's batch that is always slower than its limit stops the view |
 | `idle_in_transaction_session_timeout` off, and one connection after another going silent until the pool is empty | Done (C01 to C04). Without decision 9 the process stands still; with it, it goes on by itself |
-| Postgres restarts, crashes, or is away for 60 s | To do (D01 to D06) |
-| Random histories from many clients, checked against the consistency rules, faults included | To do (K01 to K16) |
+| Postgres restarts, crashes, or is away for 60 s | Done (D01 to D06) |
+| Random histories from many clients, checked against the consistency rules, faults included | Done (K01 to K16). One `500` before any fault, in one run, is not explained; it did not come back in 70 runs |
 | An application does not start with the required setting off, and starts once it is set | Done |
 | A lock timeout is retried and succeeds; with the retries used up the error is still a `LockTimeoutError` | To do, with decision 5 |
 | HTTP: 503 with `Retry-After` for the two timeouts, 409 for a conflict, 500 for a full pool | To do, with decision 6 |
