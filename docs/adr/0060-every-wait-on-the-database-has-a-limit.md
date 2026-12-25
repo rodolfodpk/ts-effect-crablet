@@ -3,7 +3,7 @@
 ## Status
 
 **Accepted** (2026-12-25; proposed 2026-12-23, revised 2026-12-24 with what the tests measured). Not merged yet: decisions 1, 2, 3, 4, 7, 8 and 9 are built on
-the local branch `feat/guarded-socket`; decisions 5 and 6 are not built.
+the local branch `feat/guarded-socket`, and decisions 5 and 6 on `feat/lock-timeout-retry-and-503`.
 
 The maintainer approved some choices one by one on 2026-12-23 and 2026-12-24, as marked, and the rest with this record.
 
@@ -85,12 +85,14 @@ Each row was repeated ten times with the prototype. The row of Postgres was repe
    count are outside the handler, so no module's option reaches them. Every module uses it, so it belongs to `PollingConfig`. One that takes too long fails the
    tick, and the next poll tries again. It does not count toward `maxErrors`: no handler failed.
 
-5. **The executor retries a `LockTimeoutError`** (approved, not built), within the command's `retries`, each time in a fresh transaction. When the retries run out
+5. **The executor retries a `LockTimeoutError`** (approved), within the command's `retries`, each time in a fresh transaction. When the retries run out
    the caller gets the original `SqlError`, **not** a `Conflict` as a deadlock gives: the decision was not stale, and the API must be able to tell the two apart.
+   In an automation's event or a deadline's command it is retried only while the handler's limit leaves time for another attempt, taken to need a quarter more than
+   the last (approved 2026-12-25). Otherwise the handler's timeout would end it, and that counts toward `maxErrors` where the lock timeout does not (decision 3).
    A `StatementTimeoutError` is not retried (it would add load to a database that is already slow), nor is a `ConnectionError` (its `COMMIT` may have been
    applied).
 
-6. **The command API answers a lock or statement timeout with 503 and `Retry-After`** (approved, not built). Every other `SqlError` stays a 500. That includes a
+6. **The command API answers a lock or statement timeout with 503 and `Retry-After`** (approved). Every other `SqlError` stays a 500. That includes a
    full pool: it arrives as a `ConnectionError`, as a lost `COMMIT` does, and the API must not suggest that both are equally safe to repeat.
 
 7. **A wait can be left**. An interrupted wait gets 2 s to end by itself, which is ample for a healthy database to cancel and roll back. After that the
@@ -129,9 +131,9 @@ as unknown.
 - **A statement that is always too slow for `statement_timeout` is tried for ever.** Nothing marks the processor `FAILED`: the lag is the only sign, so it needs
   an alert.
 - **`lock_timeout` applies to each lock**, and one append can take several. With decision 5, the bound of an append is about
-  `statement_timeout x (retries + 1)`: 60 s with 15 s and the default 3 retries. That is longer than many HTTP clients wait, and longer than `eventTimeoutMs` and
-  `fireTimeoutMs`: an automation's or a deadline's command would then end by the handler's timeout, which counts, and undo part of decision 3. To be settled
-  when decision 5 is built.
+  `statement_timeout x (retries + 1)`: 60 s with 15 s and the default 3 retries. That is longer than many HTTP clients wait.
+- **One attempt can still outlast a handler's limit**: the first, or one that waits for more locks than the attempt before it. It then ends by the handler's
+  timeout, and counts. So `lock_timeout` belongs well below `eventTimeoutMs` and `fireTimeoutMs`.
 - **The limits are not exact.** Leaving a wait adds up to 2 s. With the defaults a view's batch is left after 47 s at most.
 - **A connection that was left takes a place in the pool for up to `answerTimeoutMs`.** Enough of them within that time still use the pool up, for that long.
 - **A program that ends without a signal and without `process.exit`** stays for up to that long too.
@@ -151,8 +153,8 @@ as unknown.
 | Postgres restarts, crashes, or is away for 60 s | Done (D01 to D06) |
 | Random histories from many clients, checked against the consistency rules, faults included | Done (K01 to K16). One `500` before any fault, in one run, is not explained; it did not come back in 70 runs |
 | An application does not start with the required setting off, and starts once it is set | Done |
-| A lock timeout is retried and succeeds; with the retries used up the error is still a `LockTimeoutError` | To do, with decision 5 |
-| HTTP: 503 with `Retry-After` for the two timeouts, 409 for a conflict, 500 for a full pool | To do, with decision 6 |
+| A lock timeout is retried and succeeds; with the retries used up the error is still a `LockTimeoutError` | Done. The time left is checked too: without that rule, the same tests see the automation and the deadlines processor stop |
+| HTTP: 503 with `Retry-After` for the two timeouts, 409 for a conflict, 500 for a full pool | Done, also through the derived client; with nothing applied after a 503 |
 
 ## Alternatives considered
 
