@@ -3,8 +3,8 @@
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
 L, I, P, C, H, D and K are written: all 89 scenarios. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
-ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
-without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
+[ADR-0060](../../adr/0060-every-wait-on-the-database-has-a-limit.md) (accepted 2026-12-25) puts a limit on every wait on the database. The maintainer decided
+that it would not go on without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
 It comes before the tests, so that a result cannot choose its own criterion.
 
 There are two questions, and a system can pass one and fail the other:
@@ -147,9 +147,9 @@ All twelve are written (2026-12-24): L01 to L03 in `wait-limits.test.ts` (comman
 
 The table and the list say what the code does without the prototype. The tests on this branch hold it to the prototype's answer: nothing is counted.
 
-### The prototype (branch `prototype/wait-limits`, 2026-12-24)
+### The prototype (2026-12-24)
 
-Not a decision: ADR-0060 is still proposed. "Today" in the tables above is the code without it. What it adds:
+Built before ADR-0060 was accepted, to test it. "Today" in the tables above is the code without it. What it adds:
 
 - **A wait that can be left** (`@crablet/eventstore/WaitLimit`). An interrupted wait has 2 s to end by itself; after that the caller goes on, and the transaction
   ends in the background. The command executor uses it, so a caller's `Effect.timeout` returns.
@@ -169,8 +169,8 @@ What it does not solve:
   runs, the connection takes a place in the pool until the operating system gives it up; and a program that ends with no signal, and does not call
   `process.exit`, stays until then too.
 - **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
-  holds back delivery on the whole server, the controls' included. So an application no longer starts with it off (branch
-  `feat/refuse-without-idle-timeout`, `required-setting.test.ts`); until then the framework only warned.
+  holds back delivery on the whole server, the controls' included. So an application no longer starts with it off
+  (`required-setting.test.ts`); until then the framework only warned.
 - **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
 - **A database that is slow with no server limits** still reaches the handler's own timeout, which counts.
 
@@ -188,7 +188,7 @@ Two operating-system processes run the same module against one database, under l
 | P07, P08 | `SIGSTOP` for longer than the lease, then `SIGCONT` | The other leads; the old one comes back as a follower and changes nothing |
 
 All eight are written (2026-12-24), in `process-signals.test.ts` of `@crablet/app`: an application on `Crablet.layer` under `NodeRuntime.runMain`, with a lease of
-2 s. Measured ten times each with the prototype (with the limit on closing the pool, branch `prototype/bounded-pool-close`), and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
+2 s. Measured ten times each with the prototype (with the limit on closing the pool), and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
 
 | | With the prototype | Without it |
 |---|---|---|
@@ -251,7 +251,7 @@ network giving the connections up. Stopping the process ends it too, in 5 s, and
 The default pool has 10 places, so it takes about nine such connections within those minutes. That is likely where something in the network forgets idle
 connections: each one then goes silent at its next `BEGIN`.
 
-**Closed** (branch `feat/guarded-socket`, 2026-12-24): `Crablet.layer` gives the driver a socket that ends itself when something was sent and nothing came back for
+**Closed** (2026-12-24): `Crablet.layer` gives the driver a socket that ends itself when something was sent and nothing came back for
 `answerTimeoutMs`, 60 s by default. In the clear and over TLS (`answering-socket.test.ts`). The tests above run with it `"off"`; with it at 2 s, ten times each:
 
 | | Result |

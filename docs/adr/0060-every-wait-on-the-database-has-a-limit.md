@@ -2,8 +2,7 @@
 
 ## Status
 
-**Accepted** (2026-12-25; proposed 2026-12-23, revised 2026-12-24 with what the tests measured). Not merged yet: decisions 1, 2, 3, 4, 7, 8 and 9 are built on
-the local branch `feat/guarded-socket`, and decisions 5 and 6 on `feat/lock-timeout-retry-and-503`.
+**Accepted** (2026-12-25; proposed 2026-12-23, revised 2026-12-24 with what the tests measured). All nine decisions are built.
 
 The maintainer approved some choices one by one on 2026-12-23 and 2026-12-24, as marked, and the rest with this record.
 
@@ -28,7 +27,7 @@ problem ADR-0036 solved for a publish.
 
 ### What the tests showed
 
-The scenarios and their results are in `docs/history/plans/resilience-tests.md`, on the test branches. The numbers are from one laptop, with limits of 1 to 2 s
+The scenarios and their results are in [the plan of the resilience tests](../history/plans/resilience-tests.md). The numbers are from one laptop, with limits of 1 to 2 s
 instead of the defaults. **Consistency held in every scenario**, with the prototype and without it: what fails today is that the work goes on.
 
 | Fault | Today | With the prototype |
@@ -37,7 +36,6 @@ instead of the defaults. **Consistency held in every scenario**, with the protot
 | A long lock or slow statement, with the server's limits set | The processor is marked `FAILED`, and stays stopped when the database is well again | Nothing is counted; it goes on by itself |
 | `SIGTERM` while a `COMMIT` gets no answer | The process does not exit and keeps the lock: no other process leads in 20 s | It exits after 7 s; the other works after 2.2 to 2.8 s |
 | `SIGTERM` with the whole network of the process cut | Not measured | It exits after 5 or 10 s; the other works after 2.2 to 2.7 s |
-
 | Postgres stops, crashes, or is away for 60 s | Not measured | Commands work again 0.4 s after it is back, and everything within 1 s; through PgBouncer after about 15 s, its default `server_login_retry` (1 s when that is set to 1 s) |
 
 Random histories (group K) ran with the prototype only: 422 runs of many clients over a few wallets, most of them while locks, sessions, connections, processes or
