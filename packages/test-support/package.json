@@ -7,7 +7,10 @@
     ".": "./src/index.ts",
     "./BrowserSafety": "./src/BrowserSafety.ts",
     "./CatalogDump": "./src/CatalogDump.ts",
-    "./RunWith": "./src/RunWith.ts"
+    "./DurableTestDb": "./src/DurableTestDb.ts",
+    "./FaultProxy": "./src/FaultProxy.ts",
+    "./RunWith": "./src/RunWith.ts",
+    "./TestProcess": "./src/TestProcess.ts"
   },
   "dependencies": {
     "@crablet/db-migrations": "workspace:*",

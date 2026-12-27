@@ -9,8 +9,9 @@ import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
 import { makeInMemoryEventStore } from "@crablet/eventstore/testing/InMemoryEventStore";
 import { byModel, concurrent, defineCommand, emit, fail, noop } from "../src/Command.ts";
 import { runHandler } from "../src/CommandExecutor.ts";
+import type { ExecutionResult } from "../src/ExecutionResult.ts";
 import { fingerprintOf, isSameRequest } from "../src/Repeat.ts";
-import { IdempotencyMismatch } from "../src/Errors.ts";
+import { DomainError, IdempotencyMismatch } from "../src/Errors.ts";
 import { defineEvent } from "@crablet/eventstore/Event";
 import { defineModel } from "../src/Model.ts";
 import { assertRepeatHarmless, given } from "../src/testing/Scenario.ts";
@@ -60,6 +61,59 @@ describe("a repeat of the same request", () => {
     const reopened = await run(runHandler(Open.handler, { accountId: "b" }));
     expect(reopened.wasIdempotent).toBe(true);
     expect(reopened.marker).toEqual(opened.marker);
+  });
+});
+
+// The first request commits after the repeat looked its key up and before it loads its model: `resolve` runs between the two, so it runs the first there.
+// `decide` then reads what its own request did, and whatever it answers without appending is checked against the key again.
+describe("a repeat sent while the first request is under way", () => {
+  class Spent extends DomainError("RP_Spent", { kind: "conflict", fields: {} }) {}
+  const input = { accountId: "a", paymentId: "p1", amount: 10 };
+  type Answer = "refuses" | "answers noop" | "emits nothing" | "refuses in resolve";
+  // An account that takes one payment. `meanwhile` runs once, between the lookup of the key and the load of the model.
+  const payOnce = (answer: Answer, meanwhile: Effect.Effect<void>) =>
+    defineCommand({
+      name: "rp_pay", // the same command: the fingerprint has the name in it
+      input: payInput,
+      errors: [Spent],
+      idempotentBy: (c) => Paid.where({ payment_id: c.paymentId }),
+      resolve: (c, read) =>
+        Effect.gen(function* () {
+          yield* meanwhile;
+          if (answer === "refuses in resolve" && (yield* read.exists(Paid.where({ account_id: c.accountId })))) return yield* Effect.fail(new Spent());
+        }),
+      model: (c) => Account.of({ id: c.accountId }),
+      decide: (account, c) => {
+        if (account.paid === 0) return emit(Paid(c));
+        return answer === "answers noop" ? noop("PAID") : answer === "emits nothing" ? emit() : fail(new Spent());
+      }
+    });
+  const race = async (answer: Answer, first: typeof input) => {
+    const store = makeInMemoryEventStore();
+    const run = <A, E>(e: Effect.Effect<A, E, EventStore>) => Effect.runPromise(Effect.exit(Effect.provide(e, store.layer)));
+    let done: ExecutionResult | undefined;
+    const meanwhile = Effect.suspend(() => Effect.map(Effect.orDie(runHandler(Pay.handler, first)), (r) => { done = r; })).pipe(Effect.provide(store.layer));
+    const repeat = await run(runHandler(payOnce(answer, meanwhile).handler, input));
+    return { repeat, first: done };
+  };
+
+  for (const answer of ["refuses", "answers noop", "emits nothing", "refuses in resolve"] as const) {
+    test(`decided on what its own request did, and it ${answer}: already done, with the first one's marker`, async () => {
+      const { repeat, first } = await race(answer, input);
+      if (!Exit.isSuccess(repeat)) throw new Error(`refused: ${String(repeat.cause)}`);
+      expect(repeat.value.reason).toBe("DUPLICATE_OPERATION");
+      expect(repeat.value.marker).toEqual(first!.marker);
+    });
+
+    test(`another request took the key meanwhile, and it ${answer}: IdempotencyMismatch, as when it comes later`, async () => {
+      const { repeat } = await race(answer, { ...input, amount: 20 });
+      expect(Exit.isFailure(repeat) && String(repeat.cause)).toContain("IdempotencyMismatch");
+    });
+  }
+
+  test("a refusal that its own request did not cause stays a refusal", async () => {
+    const { repeat } = await race("refuses", { ...input, paymentId: "p2" });
+    expect(Exit.isFailure(repeat) && String(repeat.cause)).toContain("RP_Spent");
   });
 });
 

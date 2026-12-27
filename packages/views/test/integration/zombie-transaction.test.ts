@@ -5,11 +5,11 @@
 // (ADR-0045) covers only the lock session: this is any pod's transaction, a command's or a view batch's.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import net from "node:net";
 import { Effect, Fiber, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { PgClient } from "@effect/sql-pg";
 import { startTestDb, type TestDb } from "@crablet/test-support";
+import { startFaultProxy } from "@crablet/test-support/FaultProxy";
 import { EventStore, EventStoreLive, type StoredEvent } from "@crablet/eventstore";
 import * as AppendEvent from "@crablet/eventstore/AppendEvent";
 import { viewsOf } from "../fixtures/viewsOf.ts";
@@ -47,26 +47,6 @@ after(async () => {
   await db.stop();
 });
 
-// A proxy to Postgres that can be cut silently (as leader-partition.test.ts's), and then closed.
-const partitionableProxy = async () => {
-  let cut = false;
-  const sockets: Array<net.Socket> = [];
-  const server = net.createServer((client) => {
-    const upstream = net.connect(db.connInfo.port, db.connInfo.host);
-    sockets.push(client, upstream);
-    client.on("data", (d) => { if (!cut) upstream.write(d); });
-    upstream.on("data", (d) => { if (!cut) client.write(d); });
-    client.on("error", () => {});
-    upstream.on("error", () => {});
-  });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-  return {
-    port: (server.address() as net.AddressInfo).port,
-    cut: () => { cut = true; },
-    close: () => { for (const s of sockets) s.destroy(); server.close(); }
-  };
-};
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // A pod (through the proxy) begins a transaction that appends, and vanishes before it commits; then an event is committed directly. Returns how long
@@ -85,7 +65,7 @@ const vanishMidTransaction = async (startupParameters: Record<string, string> | 
       instanceId: `zombie-${runId}`
     })
   );
-  const proxy = await partitionableProxy();
+  const proxy = await startFaultProxy(db.connInfo);
   const pod = runtimeTo(proxy.port, startupParameters);
   try {
     await direct.runPromise(views.service.start);
@@ -114,7 +94,7 @@ const vanishMidTransaction = async (startupParameters: Record<string, string> | 
     return { seenAfter, vanishedSeen: seen.some((e) => (e.data as { from: string }).from === "vanished") };
   } finally {
     await direct.runPromise(views.service.stop);
-    proxy.close();
+    await proxy.stop();
     void pod.dispose().catch(() => {});
   }
 };

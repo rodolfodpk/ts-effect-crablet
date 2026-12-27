@@ -1,0 +1,290 @@
+# Resilience and consistency tests: guarantees, time bounds and scenarios
+
+**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Group I
+is written; the other 79 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+
+ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
+without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
+It comes before the tests, so that a result cannot choose its own criterion.
+
+There are two questions, and a system can pass one and fail the other:
+
+- **Resilience:** after a fault, does it work again, in time? Groups S, L, P, D, C and H.
+- **Consistency:** at every moment, during the fault too, is what it stored and what it answered right? Groups K and I.
+
+## What must hold
+
+In every scenario, whatever fails:
+
+| Part | Guarantee |
+|---|---|
+| A command that was answered "done" | Its events are in the log, once. |
+| A command that was answered with an error of its own (a refusal, a conflict, a lock or statement timeout) | None of its events is in the log. |
+| A command whose answer was lost | Not known: its events are there once or not at all. Repeated under the same idempotency key, they are there once. |
+| A view | Each event is applied exactly once, in log order. |
+| An automation | `decide` and its command may run again; the command's events are in the log once. |
+| A deadline | Its command's events are in the log once, and there is one `DeadlineFired`. |
+| The outbox | Each event is published **at least** once. A repeat is allowed; the test reports how many there were. |
+| The engine | No event is skipped. Only a failure of the handler counts toward `maxErrors`. |
+| Leadership | One session at most holds a module's lock. An old leader that comes back moves no cursor; the outbox may publish a batch again. |
+| The rest of the process | The other processors go on, and the pool gives connections again once the fault ends. |
+
+### Consistency, in terms a program can check
+
+Each rule is checked against the log and against a record of what every client asked, when, and what it was answered.
+
+| Rule | What it says |
+|---|---|
+| Serial decisions | Replay the log in its order, `(transaction_id, position)`: each event was a valid decision on what came before it in its boundary. |
+| Real time | A command that began after another was answered comes after it in the log, when their boundaries overlap. |
+| Idempotency | A request that is sent again, at any time and through any process, is done once and answered "already done", with a marker that covers the first write. It is never answered with a refusal because of what it did itself. Another request under its key is refused as such. |
+| Answers match the log | "Done" means the events are there, once; a refusal means they are not. Each transaction of events has one row in the command audit. |
+| A view is a prefix of the log | **Whenever** it is read, a view equals the log applied up to the view's own cursor. Not only at the end, when everything has caught up. |
+| Reads are never silently stale | A strict read includes every write answered before it began, or it is a `503`. So a client's strict reads never go back in time. |
+| Delivery order | Every consumer gets the events it selects in log order, none skipped, and a cause before its effect. |
+
+**Not promised, so not tested:** two views read one after the other may stand at different points of the log. A `bounded` or `eventual` read may be stale.
+An append under no condition, or a `concurrent` one, is not a decision on the boundary's state, so "serial decisions" does not apply to it.
+
+One wait is by design: no event is delivered while an older write transaction is open. When a fault leaves one open on the server, every processor waits
+until `idle_in_transaction_session_timeout` ends it, so "the others go on" is measured from then.
+
+## Time bounds
+
+What an operator should be able to rely on, with the default settings and `idle_in_transaction_session_timeout` at 15 s. These are proposals, not
+measurements.
+
+| Bound | Proposed | Why |
+|---|---|---|
+| A processor works again after one connection goes silent | 60 s | A 30 s limit on the handler, 15 s for the driver's cancel and the leadership checks, and a margin |
+| `stop`, whatever the state of the connections | 20 s | Below the 30 s Kubernetes waits before `SIGKILL` |
+| Another process leads after `SIGKILL` | 10 s | The 5 s retry interval, and a margin |
+| Another process leads after a process freezes (`SIGSTOP`) | 30 s | The 15 s lease, the retry interval, and a margin |
+| Everything works again after Postgres is back | 30 s | Reconnecting, the retry interval, and the poll's backoff (10 s) |
+| A command's caller gets an answer when the connection is silent | **open** | Whether the framework should bound this is a decision to take with the results |
+
+The tests use shorter settings and the same arithmetic, so that they take seconds. A test asserts an upper bound with slack, never an exact time.
+
+## The scenarios
+
+"Today" is what is known of the code as it is. **Measured** comes from the experiments of 2026-12-23, one or two runs each, on a laptop. *Expected* comes
+from reading the code, and may be wrong. A dash means not known.
+
+### S. One connection goes silent (30)
+
+No FIN and no RST: the packets of one connection stop, and every other connection works, the leader's included. So nobody takes over.
+
+| | Part | Silent at | Today |
+|---|---|---|---|
+| S01 | Command, its caller using `Effect.timeout` | `BEGIN` | *Expected: the timeout does not return* |
+| S02 | | a statement | – |
+| S03 | | the `COMMIT`, which never arrives | **Measured: a 2 s timeout had not returned after 15 s** |
+| S04 | | the answer to the `COMMIT` | *Expected: as S03* |
+| S05 | | the `ROLLBACK` after a refusal | – |
+| S06 | View, a plain projector | `BEGIN` | *Expected: stuck* |
+| S07 | | the projector's statement | **Measured: stuck; `stop` takes 5 s** |
+| S08 | | the cursor's move | *Expected: stuck* |
+| S09 | | the `COMMIT`, which never arrives | **Measured: stuck; `stop` does not end** |
+| S10 | | the answer to the `COMMIT` | **Measured: stuck; `stop` does not end** |
+| S11 | | the `ROLLBACK` after the projector failed | – |
+| S12 | View, `makeTransactionalViewProjector` | `RELEASE SAVEPOINT` | **Measured with a limit in the handler: stuck all the same** |
+| S13 | | `ROLLBACK TO SAVEPOINT` | – |
+| S14 | Automation | a read of `decide` | *Expected: stuck* |
+| S15 | | a statement of its command | *Expected: stuck* |
+| S16 | | its command's `COMMIT`, which never arrives | *Expected: stuck* |
+| S17 | | the answer to that `COMMIT` | *Expected: stuck* |
+| S18 | | the cursor's move | *Expected: stuck* |
+| S19 | Deadline | a statement of its command | *Expected: ends at `fireTimeoutMs`* |
+| S20 | | the answer to its command's `COMMIT` | *Expected: stuck, `fireTimeoutMs` or not* |
+| S21 | | a statement that records the firing | *Expected: stuck* |
+| S22 | | the firing's `COMMIT`, which never arrives | *Expected: stuck* |
+| S23 | | the answer to the firing's `COMMIT` | *Expected: stuck* |
+| S24 | Outbox | the cursor's move, after the publish | *Expected: stuck* |
+| S25 | Engine, on a view | reading the status | *Expected: stuck* |
+| S26 | | registering the processor | *Expected: stuck* |
+| S27 | | reading the cursor | *Expected: stuck* |
+| S28 | | fetching the events | *Expected: stuck* |
+| S29 | | recording an error | *Expected: stuck* |
+| S30 | | resetting the error count | *Expected: stuck* |
+
+### L. The database answers late (12)
+
+The server's `lock_timeout` and `statement_timeout`, and the pool's `acquireTimeout`, are set.
+
+| | Part | Another session holds a lock | A slow statement | A full pool |
+|---|---|---|---|---|
+| L01–L03 | Command | **Measured: `LockTimeoutError`** | **Measured: `StatementTimeoutError`** | **Measured: `ConnectionError`** |
+| L04–L06 | View | – | – | – |
+| L07–L09 | Automation | – | – | – |
+| L10–L12 | Deadline | – | – | – |
+
+L01–L03 exist as `wait-limits.test.ts` on the branch `docs/query-timeouts`, and are brought over.
+
+### P. A real process is signalled (8)
+
+Two operating-system processes run the same module against one database, under load. The signal goes to the leader.
+
+| | Signal | Expected |
+|---|---|---|
+| P01, P02 | `SIGKILL` in the middle of a batch (views, automations) | The other leads within the bound |
+| P03, P04 | `SIGTERM` in the middle of a healthy batch | The process exits by itself; the lock is free at once |
+| P05, P06 | `SIGTERM` while a `COMMIT` is on a silent connection | The process exits within the bound of `stop` |
+| P07, P08 | `SIGSTOP` for longer than the lease, then `SIGCONT` | The other leads; the old one comes back as a follower and changes nothing |
+
+Today: – for all eight. P05 and P06 also show whether closing the pool waits for the silent connection.
+
+### D. Postgres itself goes away (6)
+
+The whole wallet runs under load, in two instances. At the end its data is checked against the log, with the checks the kind lab uses
+(`tools/chaos-ui/server/checks.ts`).
+
+| | What happens | Connection |
+|---|---|---|
+| D01, D02 | A restart (`pg_ctl restart -m fast`) | direct, PgBouncer |
+| D03, D04 | A crash and its recovery (`pg_ctl stop -m immediate`, then start) | direct, PgBouncer |
+| D05, D06 | Down for 60 s, then back | direct, PgBouncer |
+
+Today: – for all six.
+
+### C. Settings and exhaustion (4)
+
+| | Scenario | Today |
+|---|---|---|
+| C01 | S09 with `idle_in_transaction_session_timeout` off | **Measured, with the transaction left behind: no recovery in 15 s** |
+| C02 | S03 with it off: do the views stall behind the command's transaction? | *Expected: yes, until the operating system gives up* |
+| C03 | One connection after another goes silent under a view, until the pool has none left | – |
+| C04 | The same, with commands on the same pool | – |
+
+### H. The work itself is slow (3)
+
+| | Scenario | Today |
+|---|---|---|
+| H01 | A projector that never ends, with no database involved | *Expected: stuck* |
+| H02 | A `decide` that never ends | *Expected: stuck* |
+| H03 | Healthy work that takes longer than the proposed limit | Passes today. Shows what the limit would cost: is a batch that always takes longer marked `FAILED`? |
+
+### K. Consistency, with and without faults (16)
+
+What exists checks interleavings chosen by hand, and the data at the end of a run. This group runs random commands from many clients at once, over few
+entities so that they collide, and checks every rule above on the whole history.
+
+| | What runs | Fault | Rules |
+|---|---|---|---|
+| K01 | Commands of every shape the wallet has: one model, `all(...)`, `idempotentBy`, `byModel()`, a lifecycle guard. No command of the wallet uses `resolve`: its races stay with the tests of `packages/commands` | none | Serial decisions, answers |
+| K02 | The same, through two processes | none | Real time |
+| K03 | The same, with application transactions that take the locks in another order | lock timeouts and deadlocks | Serial decisions, answers |
+| K04 | The same | sessions ended at random (`pg_terminate_backend`) | Serial decisions, answers |
+| K05 | The same; a client with no answer repeats under its key | connections go silent | Answers, each effect once |
+| K06 | The same | one process gets `SIGKILL` | Answers, serial decisions |
+| K07 | The same, on the durable database | Postgres crashes and recovers | Every "done" is still there |
+| K08 | Views read all the time, with their cursor, in one snapshot | none | A view is a prefix |
+| K09 | The same | the views' leader changes, and a batch's connection goes silent | A view is a prefix |
+| K10 | A second view starts from zero while commands run | none | It ends equal to the first |
+| K11 | A client writes through one process and reads through another | none | Reads never stale |
+| K12 | The same | the views' leader changes | Right or `503`, never stale |
+| K13 | One client repeats strict reads across both processes | the views' leader changes | Never back in time |
+| K14 | Automation and outbox record what they are given | long transactions, and a change of leader | Delivery order |
+| K15 | A chain: a command, an automation's command, a view | `SIGKILL` between the steps | Each effect once, cause before effect |
+| K16 | K01, K05, K08 and K12 on code broken on purpose: no writer locks, a cursor of position only, no idempotency check, a view whose cursor commits apart, a read that does not wait | – | The checker finds **every** break |
+
+Today: – for all sixteen. The rules hold in the tests that exist, without the faults or without random histories.
+
+K16 decides whether the others mean anything: a checker that finds no break in broken code proves nothing about code that is right.
+
+### I. Idempotency (10)
+
+A client that gets no answer sends its request again. So the moments that matter are those when the first one is still under way, or its answer was lost.
+
+| | What is repeated | When | Today |
+|---|---|---|---|
+| I01 | A request with a query key, many times at once, through two processes | the first is under way | Found and fixed: a repeat could be answered `InsufficientFunds` |
+| I02 | A request with `byModel()`, the same way | the first is under way | Right |
+| I03 | One key for two different requests, both kinds of key | at once, and later | Right |
+| I04 | A request whose repeat would be refused by now (the balance is spent) | much later | Right |
+| I05 | A request whose `COMMIT` never arrived | its transaction is still open on the server, holding its locks | Right, but the repeat waits until the server ends that transaction (below) |
+| I06 | A request whose `COMMIT` was done and its answer lost; then a read with the repeat's marker | at once | Right |
+| I07 | An HTTP request whose process gets `SIGKILL`; the repeat goes to the other process | before the commit, and after it | Right |
+| I08 | A trigger delivered again after `SIGKILL`, to a command with a right key and to one whose key never matches | between the command and the cursor | Right |
+| I09 | A deadline's command, after `SIGKILL` | between the command and the record of the firing | Right |
+| I10 | A request answered "done", on the durable database | after Postgres crashed and recovered | Right |
+
+All ten are written (2026-12-23): I01 to I04 in `idempotency-races.test.ts` and I05, I06, I07 and I10 in `idempotency-faults.test.ts` (the wallet's tests),
+I08 in `trigger-redelivery.test.ts` (automations) and I09 in `firing-after-kill.test.ts` (deadlines). I01 fails without the fix of ADR-0034, in each of 3 runs.
+
+**What I05 shows about waiting:** the repeat is right to wait, since the first request could still commit. How long it waits is
+`idle_in_transaction_session_timeout`: 2 s in the test, and off by default in Postgres, where only the TCP keepalives end it. The framework warns at the start
+when it is off.
+
+What existed before (`repeat-postgres.test.ts`, `trigger-backstop-postgres.test.ts`, the examples' races) checks repeats without faults, and mostly requests that
+nothing else can refuse meanwhile.
+
+## Found while building the tools
+
+**A repeat that arrives while the first is under way can be refused for what the first did.** Seen once in 20 random runs. A client sent the same withdrawal
+of 60 twice at once, with 119 in the wallet. One was done, and left 59. The other was answered `InsufficientFunds`.
+
+- **Why:** the command looks its key up, and then loads its model, in two statements. The first request committed between them. The repeat then decided on a
+  balance that its own request had already reduced, and a refusal is not checked again: only an append is.
+- **What is wrong and what is not:** the money moved once and the log is right. The answer is wrong: a client told "refused" may send a new request.
+- **Who meets it:** any client that repeats a request before the first has ended, after its own timeout for example.
+- **Fixed** (2026-12-23, [ADR-0034](../../adr/0034-a-repeat-must-be-the-same-request.md)): the key is looked up once more before any answer that appends
+  nothing. `repeat.test.ts` and `repeat-postgres.test.ts` reproduce it every time. I01 stays: it is the same race with two processes.
+
+## How a test is written
+
+- **One scenario, two expectations.** The scenario returns what happened (recovered, after how long, errors counted, repeats, how `stop` went). One table
+  says what the code does today and another what it should do. The prototype of ADR-0060 runs the same scenarios against the second.
+- **A gap is asserted, not skipped.** A test of a known gap asserts that the processor is stuck, so it fails on the day someone closes it. Node's `todo`
+  is not used: its result is green whether the test passes, fails or hangs.
+- **"Stuck" means** no recovery while watched for at least twice the longest limit involved. It does not prove "for ever".
+- **The fault is proved.** Each test asserts that the fault happened where it says: the proxy reports the statement it silenced.
+- **A failed history is kept.** The random choices come from a seed that is printed, but how the clients interleave cannot be replayed. So a failure
+  writes the whole history to a file, and the checker can be run on it again.
+- **A control for each group:** the same scenario without the fault passes.
+- **A defect outside ADR-0060** is reported to the maintainer on its own, before any fix.
+
+## The tools
+
+| Tool | Where | Note |
+|---|---|---|
+| A proxy that cuts everything, or silences one connection at a chosen statement | `@crablet/test-support/FaultProxy` | Replaced the copies in `leader-partition.test.ts` and `zombie-transaction.test.ts` |
+| A runner that starts a Node process, waits until it is ready, and signals it | `@crablet/test-support/TestProcess` | Knows no module; each package brings its own small program |
+| A durable test database that can restart in place | `@crablet/test-support/DurableTestDb` | The usual one runs with `fsync=off`, `synchronous_commit=off` and its data in memory, so a crash could lose confirmed writes by itself |
+| A recorder of what each client asked and was answered, and a checker of the rules | the wallet's tests, `test/support/consistency/` | It needs a domain with rules to break, so it does not belong in a package below. The checker is a pure function, with unit tests of its own |
+
+## Repetition and where it runs
+
+- **S, L, C, H, I, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
+- **P, D, the rest of K, and the repetitions** run with a command of their own, by hand or on a schedule.
+- **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
+  about 14 % (95 % confidence). Neither shows that a failure is impossible.
+
+## Left out, and why
+
+| Left out | Why |
+|---|---|
+| Every combination of part, place, fault, signal and setting (about 10,000) | Most cannot happen or run the same code. Each group varies one thing and keeps the others at their usual value. |
+| S25–S30 for each module | One engine runs them all; a view stands for the others. |
+| L for the outbox | Its handler does not use the database; its cursor and its reads are the engine's. |
+| P for the outbox and the deadlines | They share the engine and the leader with the two that are tested. S covers what differs, their own writes. |
+| A silent connection between PgBouncer and Postgres | The driver sees only its own connection, as in S. How the pooler treats its side is the pooler's. |
+| Promoting a replica | Needs a cluster under test. `leader-replica.test.ts` checks that a leader leads only on a primary. |
+| `synchronous_commit=off`, or a failover to an asynchronous replica | Postgres itself loses commits it had confirmed, so no code above it can keep "done means stored". To be said in the operator's guide. |
+| Proof that no interleaving is wrong | Random histories find mistakes; they do not show there are none. |
+| A full disk, a clock that jumps, a corrupt database | Not waits on the database. |
+
+**Tested already, and not repeated:** a leader's session killed or cut, its takeover, a lost `LISTEN`, a full pool when taking the lock, two processors on
+one batch, a crash between a view's write and its cursor, a trigger delivered twice, deadlocks, and a transaction left open by a pod that vanished.
+
+## Order of work
+
+1. This page, reviewed. **Done.**
+2. The tools, each with its own tests. **Done.**
+3. The scenarios against the code as it is. **Group I done.**
+4. A prototype of the limits, on a branch of its own, against the same scenarios.
+5. The repetitions.
+6. A report. The maintainer then accepts, changes or drops ADR-0060.
+
+## Decisions for the maintainer
+
+1. Whether a command's caller should have a time bound, once S01 to S05 are measured.

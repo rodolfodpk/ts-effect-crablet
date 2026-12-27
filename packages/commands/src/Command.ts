@@ -1,6 +1,6 @@
-import { Clock, DateTime, Effect } from "effect";
+import { Clock, DateTime, Effect, Result } from "effect";
 import * as Schema from "effect/Schema";
-import type { SqlError } from "effect/sql/SqlError";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
 import { EventStore, existsProjector } from "@crablet/eventstore";
 import type { EventDecodingError } from "@crablet/eventstore/EventDecoding";
 import type { AppendEvent } from "@crablet/eventstore/AppendEvent";
@@ -203,7 +203,7 @@ export const defineCommand = <
   // How a repeat of a request is recognised (ADR-0034). Two answers:
   //   - a QUERY, for an effect that can legitimately happen many times (a deposit), keyed on what identifies one REQUEST (a deposit id). It
   //     depends on the INPUT only, so it is checked before `resolve`/`decide` ever run: on a retry the state has moved on (the balance is already
-  //     reduced), so re-deciding could wrongly fail. It is re-checked atomically at append. A match from the same request is "already done",
+  //     reduced), so re-deciding could wrongly fail. It is re-checked atomically at append, and before an answer that appends nothing. A match from the same request is "already done",
   //     with the earlier write's marker; a match from a DIFFERENT request (same key, another body) fails with `IdempotencyMismatch`.
   //   - `byModel()`, for an effect that can only happen once per key (open wallet X): the model already shows whether it happened, and `decide`
   //     answers the repeat itself - `noop(...)` for the same request, a domain error for a different one. Nothing is looked up for it.
@@ -247,16 +247,20 @@ export const defineCommand = <
       // trigger appending the same request twice (ADR-0035).
       const causationId = yield* CorrelationContext.causationId;
       const fingerprint = idempotency !== null || causationId !== null ? yield* fingerprintOf(def.name, def.input, input) : null;
-      if (idempotency !== null) {
-        if (Query.isEmpty(idempotency)) {
-          return yield* Effect.die(new Error(`command "${def.name}": idempotentBy returned an empty query`));
-        }
-        const duplicate = yield* eventStore.findDuplicate(idempotency);
-        if (duplicate !== null) {
-          if (!isSameRequest(duplicate, fingerprint, causationId)) return yield* mismatch;
-          return CD.noOp("DUPLICATE_OPERATION", duplicate.latest);
-        }
+      if (idempotency !== null && Query.isEmpty(idempotency)) {
+        return yield* Effect.die(new Error(`command "${def.name}": idempotentBy returned an empty query`));
       }
+      const alreadyDone = Effect.gen(function* () {
+        const duplicate = idempotency !== null ? yield* eventStore.findDuplicate(idempotency) : null;
+        if (duplicate === null) return null;
+        if (!isSameRequest(duplicate, fingerprint, causationId)) return yield* mismatch;
+        return CD.noOp("DUPLICATE_OPERATION", duplicate.latest);
+      });
+      // The first request may commit after the check and before the reads below, which then show what it did (the balance it took). An append checks the
+      // key again by itself; every answer that appends nothing goes through here, so a repeat is never refused for its own request's effect.
+      const unlessDone = <A, E>(answer: Effect.Effect<A, E>) => Effect.flatMap(alreadyDone, (done): Effect.Effect<A | CD.NoOp, E> => (done !== null ? Effect.succeed(done) : answer));
+      const earlier = yield* alreadyDone;
+      if (earlier !== null) return earlier;
 
       // 2. Resolve (a lookup through a reader that records what it read), 3. load the model.
       const reads: Array<{ readonly query: QueryType; readonly horizon: LogPosition; readonly seen: ReadSnapshot.ReadSnapshot | undefined }> = [];
@@ -267,17 +271,22 @@ export const defineCommand = <
             ? Effect.die(new Error(`command "${def.name}": resolve asked whether an empty query exists`))
             : Effect.map(eventStore.project(query, LogPositionNS.zero(), [existsProjector()]), (r) => (reads.push({ query, horizon: r.horizon, seen: r.seen }), r.state))
       };
-      const resolved = (def.resolve ? yield* def.resolve(input, reader) : undefined) as R;
+      const lookup = def.resolve ? yield* Effect.result(def.resolve(input, reader)) : undefined;
+      if (lookup !== undefined && Result.isFailure(lookup)) {
+        // A database error says nothing about the request, and the next query would only hide it.
+        return yield* isSqlError(lookup.failure) ? Effect.fail(lookup.failure) : unlessDone(Effect.fail(lookup.failure));
+      }
+      const resolved = lookup?.success as R;
       const model = def.model?.(input, { resolved }) ?? null;
       const loaded = model !== null ? yield* model.load(eventStore) : null;
 
       // 4. Decide (pure).
       const now = DateTime.fromDateUnsafe(loaded?.now ?? new Date(yield* Clock.currentTimeMillis));
       const decision = def.decide(loaded?.state as S, input, { now, resolved }) as Decision<ErrorOf<D>>;
-      if (decision._tag === "Fail") return yield* Effect.fail(decision.error);
+      if (decision._tag === "Fail") return yield* unlessDone(Effect.fail(decision.error));
       // A no-op answers with the newest event the decision read: whatever made it "already done" is at or before it.
-      if (decision._tag === "Noop") return CD.noOp(decision.reason, markerOf(loaded?.latest));
-      if (decision.events.length === 0) return CD.noOp("NO_EVENTS", markerOf(loaded?.latest));
+      if (decision._tag === "Noop") return yield* unlessDone(Effect.succeed(CD.noOp(decision.reason, markerOf(loaded?.latest))));
+      if (decision.events.length === 0) return yield* unlessDone(Effect.succeed(CD.noOp("NO_EVENTS", markerOf(loaded?.latest))));
 
       // An event the command's own model handles, about its entity, needs the tags the model reads it by (its scope, the period it decided in), or
       // the next load, and the boundary, would miss it: the missing ones are added here (ADR-0041). One tagged with another value is refused, and
