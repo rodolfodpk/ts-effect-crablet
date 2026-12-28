@@ -25,7 +25,7 @@ const layer = Crablet.layer({
   database: process.env["WALLET_DB_NAME"] ?? "wallet_db",
   username: process.env["WALLET_DB_USER"] ?? "postgres",
   password: Redacted.make(process.env["WALLET_DB_PASSWORD"] ?? "postgres")
-});
+}, { answerTimeoutMs: "off" }); // it may count the whole log, in one statement
 
 const program = verifyEvents({
   definitions: [M.WalletOpened, M.WalletClosed, M.WalletStatementOpened, M.WalletStatementClosed, M.DepositMade, M.WithdrawalMade, M.MoneyTransferred, WelcomeNotificationSent],

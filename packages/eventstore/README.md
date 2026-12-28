@@ -44,7 +44,7 @@ framework sits on top of this package.
 
 ## Internal
 
-`CorrelationContext`, `Leader` (the session-level advisory lock behind "one process runs this"; an application sets its timings as `Crablet.LeaderOptions`, re-exported by `@crablet/app`), `Listen` (the reconnecting LISTEN), `NotifyPayload` (the wake-up payload), `ServerSettings` (the Postgres settings the processors read, such as `idle_in_transaction_session_timeout`), `TagCodec` (how a tag is stored: `key=value` with the key's `%` and `=` encoded, ADR-0049) and `ReadSnapshot` (what a read could see: the snapshot
+`CorrelationContext`, `Leader` (the session-level advisory lock behind "one process runs this"; an application sets its timings as `Crablet.LeaderOptions`, re-exported by `@crablet/app`), `Listen` (the reconnecting LISTEN), `NotifyPayload` (the wake-up payload), `ServerSettings` (the Postgres setting an application does not start without, `idle_in_transaction_session_timeout`), `TagCodec` (how a tag is stored: `key=value` with the key's `%` and `=` encoded, ADR-0049) and `ReadSnapshot` (what a read could see: the snapshot
 `project` returns as `seen`, which the commands combine and put in `AppendCondition.seen`, so an event the read saw is not a conflict,
 [ADR-0048](../../docs/adr/0048-a-conflict-is-what-the-read-did-not-see.md)) are plumbing for the sibling packages. They are listed under `crablet.internal` in
 [`package.json`](./package.json), applications and the documents do not import them, and they can change without notice ([the boundary](../../docs/reference/README.md#public-api-and-plumbing)).

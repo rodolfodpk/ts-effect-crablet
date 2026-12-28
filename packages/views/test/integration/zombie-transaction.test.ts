@@ -51,7 +51,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // A pod (through the proxy) begins a transaction that appends, and vanishes before it commits; then an event is committed directly. Returns how long
 // after the cut a view saw that event (null: not within `watchMs`), and whether the vanished pod's event was ever seen.
-const vanishMidTransaction = async (startupParameters: Record<string, string> | undefined, watchMs: number) => {
+const vanishMidTransaction = async (startupParameters: Record<string, string>, watchMs: number) => {
   const runId = crypto.randomUUID();
   // Two types: an append locks its (type, tag) pairs (an untagged event, its type), so the direct append must not share the vanished one's.
   const vanishedType = `ZombieTxVanished-${runId}`;
@@ -101,7 +101,7 @@ const vanishMidTransaction = async (startupParameters: Record<string, string> | 
 
 describe("a pod that vanishes in the middle of a transaction", () => {
   it("without idle_in_transaction_session_timeout, the views deliver nothing committed after it began, for as long as the server keeps the session", { timeout: 30_000 }, async () => {
-    const { seenAfter } = await vanishMidTransaction(undefined, 6_000);
+    const { seenAfter } = await vanishMidTransaction({ idle_in_transaction_session_timeout: "0" }, 6_000);
     assert.strictEqual(seenAfter, null, "the view is stalled behind the vanished pod's open transaction");
   });
 

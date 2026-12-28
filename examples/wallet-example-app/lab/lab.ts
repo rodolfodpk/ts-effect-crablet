@@ -71,10 +71,10 @@ const KEEPALIVE_TUNED = ["tcp_keepalives_idle=10", "tcp_keepalives_interval=5", 
 const KEEPALIVE_TUNED_UTO = [...KEEPALIVE_TUNED, "tcp_user_timeout=15000"];
 // A pod cut off in the middle of a transaction (a command's, a view batch's) leaves its server session idle in transaction, and the views deliver nothing
 // committed after it began until the server ends it: the keepalives' time, unless this ends it sooner (packages/views/test/integration/zombie-transaction.test.ts).
-// What an operator sets on the server (configure.md), and the partition and node-loss scenarios run with it.
+// The application does not start without it (configure.md, ADR-0060), so every scenario runs with it.
 const IDLE_IN_TRANSACTION = "idle_in_transaction_session_timeout=15000";
 type NetProfile = "tuned" | "uto" | "rds";
-const settingsOf = (p: NetProfile) => [...(p === "rds" ? KEEPALIVE_RDS : p === "uto" ? KEEPALIVE_TUNED_UTO : KEEPALIVE_TUNED), IDLE_IN_TRANSACTION];
+const settingsOf = (p: NetProfile) => (p === "rds" ? KEEPALIVE_RDS : p === "uto" ? KEEPALIVE_TUNED_UTO : KEEPALIVE_TUNED);
 const keepaliveSeconds = (p: NetProfile) => (p === "rds" ? 360 : p === "uto" ? 15 : 25);
 // Since ADR-0045 the leader's lock session ends itself on the server after the leader has been silent for 15 s (the default serverIdleTimeout), and a
 // follower takes the lock at its next try (the wallet retries every 5 s): whichever comes first, that or the keepalives.
@@ -95,7 +95,7 @@ const reset = (): void => {
 };
 
 const deployPostgres = (d: Deployment): void => {
-  const args = ["-c", "max_connections=100", ...d.pgSettings.flatMap((s) => ["-c", s])];
+  const args = ["-c", "max_connections=100", "-c", IDLE_IN_TRANSACTION, ...d.pgSettings.flatMap((s) => ["-c", s])];
   apply(render("postgres.yaml", { PG_ARGS: JSON.stringify(args) }));
   kubectl("rollout", "status", "deployment/postgres", "--timeout=120s");
 };

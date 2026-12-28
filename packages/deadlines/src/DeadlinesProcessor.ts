@@ -6,7 +6,7 @@ import { SqlClient } from "effect/sql";
 import { EventStore } from "@crablet/eventstore";
 import { tryAcquireGlobalLeader, type LeaderOptions } from "@crablet/eventstore/Leader";
 import { holdSessionOnce, sessionSql } from "@crablet/eventstore/SessionClients";
-import { checkIdleInTransactionOnce } from "@crablet/eventstore/ServerSettings";
+import { requireIdleInTransactionTimeout } from "@crablet/eventstore/ServerSettings";
 import { makeEventProcessor, type ProcessorHandle } from "@crablet/event-poller";
 import * as EventSelection from "@crablet/event-poller/EventSelection";
 import { processorConfigOf, resolvePollingConfig, type PollingSettings } from "@crablet/event-poller/ProcessorConfig";
@@ -77,7 +77,7 @@ export const makeDeadlinesProcessor = (
       backoffEnabled: false
     });
     const selection = EventSelection.of({ eventTypes: new Set([DeadlineScheduled.type]) });
-    const started = Effect.andThen(yield* holdSessionOnce("the deadlines module"), checkIdleInTransactionOnce(sql));
+    const started = Effect.andThen(yield* holdSessionOnce("the deadlines module"), requireIdleInTransactionTimeout(sql));
 
     return yield* makeEventProcessor({
       configs: [config],
@@ -87,7 +87,7 @@ export const makeDeadlinesProcessor = (
       progressTracker: yield* makeDeadlineProgressTracker(),
       selectionOf: () => selection,
       instanceId: deps.instanceId ?? defaultInstanceId(),
-      // The first attempt at the lock marks that the module has started: it keeps nothing of its own for good (no LISTEN; its lock is on the process's lock session); and it checks, once per process, that the server ends a vanished pod's transaction (ServerSettings).
+      // The first attempt at the lock marks that the module has started: it keeps nothing of its own for good (no LISTEN; its lock is on the process's lock session); and it does not lead unless the server ends a vanished pod's transaction (ServerSettings; `Crablet.layer` has checked its own client already).
       acquireLeader: Effect.andThen(started, tryAcquireGlobalLeader(sessionSql_, DEADLINES_LOCK_KEY, deps.leader)),
       wakeupStream: Stream.never
     });

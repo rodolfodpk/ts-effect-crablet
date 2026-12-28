@@ -17,3 +17,10 @@ describe("the process's identity", () => {
     expect(() => Crablet.layer(pg)).not.toThrow();
   });
 });
+
+describe("answerTimeoutMs", () => {
+  test("a whole number of milliseconds, at least 1, or off; anything else is refused before anything connects", () => {
+    for (const answerTimeoutMs of [1, 60_000, "off", undefined] as const) expect(() => Crablet.layer(pg, { answerTimeoutMs })).not.toThrow();
+    for (const answerTimeoutMs of [0, -1, 1.5, Number.NaN, Infinity]) expect(() => Crablet.layer(pg, { answerTimeoutMs })).toThrow(/answerTimeoutMs/u);
+  });
+});

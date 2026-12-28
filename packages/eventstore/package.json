@@ -27,6 +27,7 @@
     "./CorrelationContext": "./src/CorrelationContext.ts",
     "./Listen": "./src/Listen.ts",
     "./SessionClients": "./src/SessionClients.ts",
+    "./AnsweringSocket": "./src/AnsweringSocket.ts",
     "./ServerSettings": "./src/ServerSettings.ts",
     "./Leader": "./src/Leader.ts",
     "./NotifyPayload": "./src/NotifyPayload.ts",
@@ -39,8 +40,8 @@
   },
   "crablet": {
     "coverage": { "lines": 99.4 },
-    "typeEscapes": { "src": 10, "test": 35 },
-    "internal": ["./CorrelationContext", "./Leader", "./Listen", "./NotifyPayload", "./ReadSnapshot", "./ServerSettings", "./TagCodec", "./WaitLimit"]
+    "typeEscapes": { "src": 10, "test": 34 },
+    "internal": ["./AnsweringSocket", "./CorrelationContext", "./Leader", "./Listen", "./NotifyPayload", "./ReadSnapshot", "./ServerSettings", "./TagCodec", "./WaitLimit"]
   },
   "dependencies": {
     "effect": "4.2.0",

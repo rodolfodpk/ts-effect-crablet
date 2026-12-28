@@ -8,7 +8,7 @@ import { EVENTS_CHANNEL, Wakeups } from "@crablet/eventstore";
 import { tryAcquireGlobalLeader, type LeaderOptions } from "@crablet/eventstore/Leader";
 import { wakeupStream } from "@crablet/eventstore/Listen";
 import { holdSessionOnce, sessionPg, sessionSql } from "@crablet/eventstore/SessionClients";
-import { checkIdleInTransactionOnce } from "@crablet/eventstore/ServerSettings";
+import { requireIdleInTransactionTimeout } from "@crablet/eventstore/ServerSettings";
 import { makeEventProcessor, type ProcessorHandle } from "@crablet/event-poller";
 import { resolvePollingConfig } from "@crablet/event-poller/ProcessorConfig";
 import { makePostgresProgressTracker } from "@crablet/event-poller/PostgresProgressTracker";
@@ -79,7 +79,7 @@ export const makeViewsProcessor = (
     const subscriptionByViewName = new Map(subscriptions.map((s) => [s.viewName, s] as const));
 
     const wakeups = yield* Effect.service(Wakeups);
-    const started = Effect.andThen(yield* holdSessionOnce("the views module"), checkIdleInTransactionOnce(sql));
+    const started = Effect.andThen(yield* holdSessionOnce("the views module"), requireIdleInTransactionTimeout(sql));
 
     return yield* makeEventProcessor({
       configs,
@@ -91,7 +91,7 @@ export const makeViewsProcessor = (
       // this gets called with is guaranteed to be a key in subscriptionByViewName.
       selectionOf: (config) => subscriptionByViewName.get(config.processorId)!,
       instanceId: deps.instanceId ?? defaultInstanceId(),
-      // The first attempt at the lock marks that the module has started: the process's one lock session is counted by the first module (its LISTEN is on the process's LISTEN connection, not in the pool); and it checks, once per process, that the server ends a vanished pod's transaction (ServerSettings).
+      // The first attempt at the lock marks that the module has started: the process's one lock session is counted by the first module (its LISTEN is on the process's LISTEN connection, not in the pool); and it does not lead unless the server ends a vanished pod's transaction (ServerSettings; `Crablet.layer` has checked its own client already).
       acquireLeader: Effect.andThen(started, tryAcquireGlobalLeader(sessionSql_, VIEWS_LOCK_KEY, deps.leader)),
       // A view's writes are in this database, so its batch and its cursor commit together (see EventProcessorDeps.atomically).
       // Waited for as long as the projector may take, and one statement of the engine's more for its BEGIN, its cursor and its COMMIT. Left behind after that, it can

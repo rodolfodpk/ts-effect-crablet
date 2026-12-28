@@ -79,7 +79,7 @@ These records are for the history of each decision: its context, the options wei
 - [ADR-0019: Storage is visible, and the tag table is heavier than its reads need](0019-storage-visibility-and-the-tag-table.md) - accepted
 - [ADR-0018: A model's state can be snapshotted at a settled cursor; a snapshot is a cache, never a fact](0018-model-snapshots.md) - **superseded: the feature was dropped; its decision 8 (the read horizon of `all`) stays**
 - [ADR-0047: The migrations are the schema's shape, not its history](0047-the-migrations-are-the-schemas-shape.md) - **accepted**: the nineteen migrations became five, one per part of the schema, with the same schema; a catalog snapshot test keeps it from changing unseen; a database from before is recreated
-- [ADR-0060: Every wait on the database has a limit](0060-every-wait-on-the-database-has-a-limit.md) - **proposed**: 30 s for a view's batch and an automation's event, 15 s for the poller's own statements; a wait on a silent connection is left behind; a lock or statement timeout does not count toward `maxErrors`; `idle_in_transaction_session_timeout` is required; prototype only, nothing merged
+- [ADR-0060: Every wait on the database has a limit](0060-every-wait-on-the-database-has-a-limit.md) - **proposed**: 30 s for a view's batch and an automation's event, 15 s for the poller's own statements; a wait on a silent connection is left behind; a lock or statement timeout does not count toward `maxErrors`; a module refuses to start with `idle_in_transaction_session_timeout` off; a command has no limit by default; a connection with no answer for 60 s ends itself; prototype only, nothing merged
 
 ## Platform and project
 

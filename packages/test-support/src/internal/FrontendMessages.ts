@@ -18,6 +18,9 @@ export interface FrontendMessage {
 const SSL_REQUEST = 80877103;
 const GSS_REQUEST = 80877104;
 
+// The first byte of a TLS handshake. A startup message begins with its length, whose first byte is 0.
+const TLS_HANDSHAKE = 0x16;
+
 const cString = (bytes: Buffer, from: number): { readonly text: string; readonly next: number } => {
   const end = bytes.indexOf(0, from);
   return { text: bytes.toString("utf8", from, end), next: end + 1 };
@@ -26,11 +29,14 @@ const cString = (bytes: Buffer, from: number): { readonly text: string; readonly
 export class FrontendReader {
   private pending: Buffer = Buffer.alloc(0);
   private started = false;
+  private encrypted = false;
   private readonly statements = new Map<string, string>();
   private readonly portals = new Map<string, string>();
 
-  // The whole messages in what has arrived so far.
+  // The whole messages in what has arrived so far. Over TLS nothing can be read: each chunk goes on as it is, about no statement.
   push(chunk: Buffer): ReadonlyArray<FrontendMessage> {
+    this.encrypted ||= !this.started && this.pending.length === 0 && chunk[0] === TLS_HANDSHAKE;
+    if (this.encrypted) return [{ bytes: chunk, statement: null, runs: false, ends: false }];
     this.pending = Buffer.concat([this.pending, chunk]);
     const messages: Array<FrontendMessage> = [];
     for (;;) {

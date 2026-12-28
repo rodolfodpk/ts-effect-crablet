@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
-L, I and P are written; the other 29 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+L, I, P, C and H are written; the other 22 scenarios (D and K) are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -67,7 +67,7 @@ The tests use shorter settings and the same arithmetic, so that they take second
 
 ## The scenarios
 
-"Today" is what is known of the code as it is. Groups S, L, I and P are measured by their tests. Elsewhere, **Measured** comes from the experiments of 2026-12-23, one
+"Today" is what is known of the code as it is. Groups S, L, I, P, C and H are measured by their tests. Elsewhere, **Measured** comes from the experiments of 2026-12-23, one
 or two runs each, on a laptop, and *Expected* from reading the code, so it may be wrong. A dash means not known.
 
 ### S. One connection goes silent (30)
@@ -169,7 +169,8 @@ What it does not solve:
   runs, the connection takes a place in the pool until the operating system gives it up; and a program that ends with no signal, and does not call
   `process.exit`, stays until then too.
 - **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
-  holds back delivery on the whole server, the controls' included. Today the framework only warns when it is off.
+  holds back delivery on the whole server, the controls' included. So an application no longer starts with it off (branch
+  `feat/refuse-without-idle-timeout`, `required-setting.test.ts`); until then the framework only warned.
 - **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
 - **A database that is slow with no server limits** still reaches the handler's own timeout, which counts.
 
@@ -216,20 +217,45 @@ Today: – for all six.
 
 ### C. Settings and exhaustion (4)
 
-| | Scenario | Today |
+| | Scenario | Measured, with the prototype |
 |---|---|---|
-| C01 | S09 with `idle_in_transaction_session_timeout` off | **Measured, with the transaction left behind: no recovery in 15 s** |
-| C02 | S03 with it off: do the views stall behind the command's transaction? | *Expected: yes, until the operating system gives up* |
-| C03 | One connection after another goes silent under a view, until the pool has none left | – |
-| C04 | The same, with commands on the same pool | – |
+| C01 | S09 with `idle_in_transaction_session_timeout` off | No recovery in 15 s, with the transaction left behind. So an application on `Crablet.layer` no longer starts on such a database |
+| C02 | S03 with it off: do the views stall behind the command's transaction? | **Yes**, another process's view too, until the network gives the connection up. With the setting at 1 s it goes on by itself after 1.0 to 1.2 s |
+| C03 | One connection after another goes silent under a view, until the pool has none left | At a plain statement: goes on by itself, since the driver takes the connection back (5 connections with a pool of 4: 16 to 17 s). **At `COMMIT`: stalled, and its leader goes on leading** |
+| C04 | The same, with commands on the same pool | Every caller is answered in time, and each request, repeated, is done once. **New commands find no connection, and the view on the same pool stalls** |
+
+All four are written (2026-12-24): C01 in `required-setting.test.ts` and C02 to C04 in `exhausted-pool.test.ts`, both of `@crablet/app`. Ten times each (C01 as
+part of the suite). Consistency held in all.
+
+**The gap that C03 and C04 show.** A connection left behind at `BEGIN`, `COMMIT` or `ROLLBACK` keeps its place in the pool until the operating system gives it up,
+about 15 minutes with Linux's default settings. When the last place is gone, every command and every module of the process stands still. The lock's session is one that still
+works, so the leader keeps its lock and no other process takes over. Nothing is counted: the lag and the log are the only signs. It ends within 0.3 s of the
+network giving the connections up. Stopping the process ends it too, in 5 s, and the other process works at once.
+
+The default pool has 10 places, so it takes about nine such connections within those minutes. That is likely where something in the network forgets idle
+connections: each one then goes silent at its next `BEGIN`.
+
+**Closed** (branch `feat/guarded-socket`, 2026-12-24): `Crablet.layer` gives the driver a socket that ends itself when something was sent and nothing came back for
+`answerTimeoutMs`, 60 s by default. In the clear and over TLS (`answering-socket.test.ts`). The tests above run with it `"off"`; with it at 2 s, ten times each:
+
+| | Result |
+|---|---|
+| C03, six connections in a row silent at `COMMIT`, twice what the pool could spare | The view goes on by itself, 2.2 to 2.3 s after the last one went silent |
+| C04, every connection silent under a command | The next command is done within 0.2 s of the last caller's answer; the view goes on |
+
+The cost: a statement that takes longer than the limit is cut off, though the server is well. Its speed is the driver's own, within the noise (8,400 to 9,200 small
+statements a second, the driver 8,100 to 8,900).
 
 ### H. The work itself is slow (3)
 
-| | Scenario | Today |
+| | Scenario | Measured, with the prototype (limit 1 s, `maxErrors` 3) |
 |---|---|---|
-| H01 | A projector that never ends, with no database involved | *Expected: stuck* |
-| H02 | A `decide` that never ends | *Expected: stuck* |
-| H03 | Healthy work that takes longer than the proposed limit | Passes today. Shows what the limit would cost: is a batch that always takes longer marked `FAILED`? |
+| H01 | A projector that never ends, with no database involved | Once: cut off, and the batch is applied at the next try. Always: `FAILED` after 3 s with the reason in `last_error`; the other view goes on; `stop` takes under 0.1 s |
+| H02 | A `decide` that never ends | The same, and each effect is there once |
+| H03 | Healthy work that takes longer than the proposed limit | **A view's batch that always takes longer marks it `FAILED`, with nothing applied**; a smaller `batchSize` and a resume mend it. An automation's limit is for one event, so a long batch of short events passes, and one event that is always too slow stops it |
+
+All three are written (2026-12-24), in `slow-work.test.ts` of `views` and of `automations`, ten times each. Work that refuses to be interrupted
+(`Effect.uninterruptible`) and never ends is not covered.
 
 ### K. Consistency, with and without faults (16)
 
@@ -280,8 +306,8 @@ All ten are written (2026-12-23): I01 to I04 in `idempotency-races.test.ts` and 
 I08 in `trigger-redelivery.test.ts` (automations) and I09 in `firing-after-kill.test.ts` (deadlines). I01 fails without the fix of ADR-0034, in each of 3 runs.
 
 **What I05 shows about waiting:** the repeat is right to wait, since the first request could still commit. How long it waits is
-`idle_in_transaction_session_timeout`: 2 s in the test, and off by default in Postgres, where only the TCP keepalives end it. The framework warns at the start
-when it is off.
+`idle_in_transaction_session_timeout`: 2 s in the test, and off by default in Postgres, where only the TCP keepalives end it. An application does
+not start with it off.
 
 What existed before (`repeat-postgres.test.ts`, `trigger-backstop-postgres.test.ts`, the examples' races) checks repeats without faults, and mostly requests that
 nothing else can refuse meanwhile.
@@ -349,13 +375,15 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Groups S, L, I and P done.**
-4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L and P.**
+3. The scenarios against the code as it is. **Groups S, L, I, P, C and H done.**
+4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C and H.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 
 ## Decisions for the maintainer
 
-1. Whether a command's caller should have a time bound. S01 to S05 are measured: in four of the five its own timeout does not return.
+1. Whether a command's caller should have a time bound. S01 to S05 are measured: in four of the five its own timeout does not return. **Decided (2026-12-24):**
+   no limit by default; with the prototype the caller's own `Effect.timeout` returns.
 2. Whether a lock or statement timeout counts toward `maxErrors`. ADR-0060 (decision 3) counts the handler's own timeout, and says that a database that is slow
    for long can stop a processor. L04, L05, L07, L08, L10 and L11 show that it also happens today, as soon as an operator sets the server's limits.
+3. How to close the gap of C03 and C04. **Decided (2026-12-24):** a socket that ends itself when the server does not answer. Its default, 60 s, is to be confirmed.

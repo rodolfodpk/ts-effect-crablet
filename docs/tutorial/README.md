@@ -47,6 +47,8 @@ and on the same database, so do them in order. Step 5 is the longest, because it
 
 - **`docker compose up -d` fails, or the migration cannot connect:** Docker is not running, or something else holds port 5432. Stop it, or start the database on
   another port with `COURSES_DB_PORT=5433 docker compose up -d` and run every later command with the same `COURSES_DB_PORT=5433`.
+- **`idle_in_transaction_session_timeout is 0 (off)`:** the database was not started from this folder's `docker-compose.yml`, or was started before the file
+  set it. Run `docker compose up -d` again, or set it on your own server as the message says.
 - **`node src/migrate.ts` fails on a second run:** it is meant to run once per fresh database. `docker compose down -v` removes the database; start again from `docker compose up -d`.
 - **The server does not start on 8080:** something else is using it. Set `PORT=8081` for the server and use that port in the `curl` examples.
 - **An import fails or `node` rejects a `.ts` file:** run `bun install` at the repository root, and check `node --version` (24 or newer).

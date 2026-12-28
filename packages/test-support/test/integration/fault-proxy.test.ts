@@ -113,6 +113,22 @@ describe("startFaultProxy", () => {
       assert.equal(sessions.rowCount, 1);
     }));
 
+  it("giveUp ends the silent connection, on both sides, and leaves the others", { timeout: 20_000 }, () =>
+    withProxy(async (proxy) => {
+      const [victim, other] = [await connect(proxy), await connect(proxy)];
+      const pid = (await victim.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]?.pid;
+      const lost = proxy.silence({ statement: /^SELECT 'given up'/, side: "request" });
+      const waiting = victim.query("SELECT 'given up'");
+      waiting.catch(() => {});
+      await lost.happened;
+      proxy.giveUp();
+      assert.equal(await outcome(waiting), "failed", "the client is told");
+      await sleep(300);
+      assert.equal((await direct.query("SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid])).rowCount, 0, "the server's session has ended");
+      assert.equal(await outcome(other.query("SELECT 1")), "done");
+      await other.end();
+    }));
+
   it("cut silences every connection and the new ones; reset ends them and lets new ones through", { timeout: 20_000 }, () =>
     withProxy(async (proxy) => {
       const old = await connect(proxy);
