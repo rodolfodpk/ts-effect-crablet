@@ -13,7 +13,7 @@ From `@crablet/app`. It provides `CommandExecutor`, `EventStore`, `CommandAuditS
 `maxConnections` for the pool.
 
 The layer fails to build with a `SqlError` when it cannot reach the database, and with `IdleInTransactionTimeoutOff` when the database runs with
-`idle_in_transaction_session_timeout` off, which is Postgres's default ([set it on the server](../guides/operate/configure.md#6-a-pod-that-vanishes-in-a-transaction)).
+`idle_in_transaction_session_timeout` off, which is Postgres's default, or `IdleInTransactionTimeoutTooLong` when it is more than 5 minutes ([set it on the server](../guides/operate/configure.md#6-a-pod-that-vanishes-in-a-transaction)).
 
 | Option | Default | What it does |
 |---|---|---|

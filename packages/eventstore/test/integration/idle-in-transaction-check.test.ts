@@ -1,4 +1,4 @@
-// Runs under Node (Testcontainers). The check reads the setting the application's sessions run with: off (0, Postgres's default) is refused; one set on
+// Runs under Node (Testcontainers). The check reads the setting the application's sessions run with: off (0, Postgres's default) and more than 5 minutes are refused; one set on
 // the session (here a startup parameter; a role's or the server's reads the same) passes. Why it matters: views/test/integration/zombie-transaction.test.ts.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -35,7 +35,15 @@ describe("the idle-in-transaction check against Postgres", () => {
     assert.match(String(exit.cause), /IdleInTransactionTimeoutOff/u);
   });
 
-  it("a timeout the sessions run with passes", async () => {
-    assert.ok(Exit.isSuccess(await checkWith("15000")));
+  it("more than 5 minutes is refused, in whatever unit it was set", async () => {
+    for (const setting of ["300001", "6min", "24h", "1d"]) {
+      const exit = await checkWith(setting);
+      assert.ok(Exit.isFailure(exit), setting);
+      assert.match(String(exit.cause), /IdleInTransactionTimeoutTooLong/u);
+    }
+  });
+
+  it("a timeout of up to 5 minutes the sessions run with passes", async () => {
+    for (const setting of ["15000", "15s", "5min"]) assert.ok(Exit.isSuccess(await checkWith(setting)), setting);
   });
 });

@@ -1,4 +1,4 @@
-// Runs under Node (Testcontainers). An application does not start on a database that runs with `idle_in_transaction_session_timeout` off (ADR-0060): not one
+// Runs under Node (Testcontainers). An application does not start on a database that runs with `idle_in_transaction_session_timeout` off, or at more than 5 minutes (ADR-0060): not one
 // that runs commands alone, nor the modules of one that builds its database client without `Crablet.layer`.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -58,6 +58,19 @@ describe("a database with idle_in_transaction_session_timeout off", () => {
     await setForRole("15s");
     try {
       assert.ok(Exit.isSuccess(await start()));
+    } finally {
+      await setForRole("0");
+    }
+  });
+
+  it("Crablet.layer fails with 24 hours too, a managed database's default, and says how long it is", async () => {
+    await setForRole("24h");
+    try {
+      const refused = await Effect.runPromiseExit(Effect.scoped(Layer.build(Crablet.layer(app()))));
+      assert.ok(Exit.isFailure(refused));
+      const error = await Effect.runPromise(Effect.flip(refused));
+      assert.ok(error instanceof Crablet.IdleInTransactionTimeoutTooLong);
+      assert.strictEqual(error.settingMs, 86_400_000);
     } finally {
       await setForRole("0");
     }
