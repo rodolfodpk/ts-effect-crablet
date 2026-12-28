@@ -9,7 +9,9 @@
     "./CatalogDump": "./src/CatalogDump.ts",
     "./DurableTestDb": "./src/DurableTestDb.ts",
     "./FaultProxy": "./src/FaultProxy.ts",
+    "./LateDatabase": "./src/LateDatabase.ts",
     "./RunWith": "./src/RunWith.ts",
+    "./SilentConnection": "./src/SilentConnection.ts",
     "./TestProcess": "./src/TestProcess.ts"
   },
   "dependencies": {

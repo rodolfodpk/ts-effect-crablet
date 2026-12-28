@@ -1,5 +1,6 @@
 import { Cause, Duration, Effect, Exit, Fiber, Metric, PubSub, Queue, Ref, Result, type Scope, Stream } from "effect";
-import type { SqlError } from "effect/sql/SqlError";
+import { isSqlError, type SqlError } from "effect/sql/SqlError";
+import { waitAtMost, type DatabaseWaitTimedOut } from "@crablet/eventstore/WaitLimit";
 import type { LeaderHandle } from "@crablet/eventstore/Leader";
 import type { WakeupBatch } from "@crablet/eventstore/Listen";
 import { shouldWake, type SubscriberFilter } from "@crablet/eventstore/NotifyPayload";
@@ -35,6 +36,11 @@ class HandlerFailed {
 class CursorSuperseded {
   readonly _tag = "CursorSuperseded";
 }
+
+// A lock or a statement that the server's limits ended (`lock_timeout`, `statement_timeout`): the database is late, and the handler did nothing wrong, so it
+// does not count toward `maxErrors` (ADR-0060). The batch is tried again for as long as it takes.
+const isDatabaseLate = (error: unknown): boolean =>
+  isSqlError(error) && (error.reason._tag === "LockTimeoutError" || error.reason._tag === "StatementTimeoutError");
 
 const isLeadershipLost = (cause: Cause.Cause<unknown>): boolean => {
   const found = Cause.findError(cause);
@@ -94,7 +100,7 @@ export interface EventProcessorDeps<C extends ProcessorConfig<I>, I extends stri
   // applied once even when two processors take the same or overlapping batches (a zombie and its successor) or a crash falls between the handler and
   // the cursor (ADR-0023, ADR-0032).
   // Only for processors whose effects are all in this database (views); the outbox and the automations do things a rollback cannot undo.
-  readonly atomically?: <A, E, R2>(effect: Effect.Effect<A, E, R2>) => Effect.Effect<A, E | SqlError, R2>;
+  readonly atomically?: <A, E, R2>(effect: Effect.Effect<A, E, R2>) => Effect.Effect<A, E | SqlError | DatabaseWaitTimedOut, R2>;
 }
 
 // A module's processor (views, automations, outbox, deadlines), as its `make*Processor` and `start*Processor` return it; `R` is what running it needs.
@@ -174,12 +180,19 @@ export const makeEventProcessor = <C extends ProcessorConfig<I>, I extends strin
       Effect.gen(function* () {
         const config = configOf(id);
         if (!config) return yield* Effect.die(new Error(`Unknown processorId: ${id}`));
-        const status = yield* deps.progressTracker.getStatus(id);
+        // Every statement of the engine's own is waited for only so long. The handler's limits are its module's.
+        const atMost = <A, E, R2>(what: string, statement: Effect.Effect<A, E, R2>) =>
+          waitAtMost(config.databaseTimeoutMs, `processor ${String(id)}: ${what}`, statement);
+        const recordFailure = (error: unknown): Effect.Effect<void, unknown> =>
+          isDatabaseLate(error) ? Effect.void : atMost("recording an error", deps.progressTracker.recordError(id, String(error), config.maxErrors));
+        const resetErrorCount = atMost("resetting the error count", deps.progressTracker.resetErrorCount(id));
+
+        const status = yield* atMost("reading the status", deps.progressTracker.getStatus(id));
         if (status === "PAUSED" || status === "FAILED") return 0;
 
         const ready = yield* Effect.gen(function* () {
-          yield* deps.progressTracker.autoRegister(id, deps.instanceId);
-          const cursor = yield* deps.progressTracker.getCursor(id);
+          yield* atMost("registering", deps.progressTracker.autoRegister(id, deps.instanceId));
+          const cursor = yield* atMost("reading the cursor", deps.progressTracker.getCursor(id));
           return cursor;
         }).pipe(
           Effect.map((cursor): { ready: true; cursor: ProgressCursor } => ({ ready: true, cursor })),
@@ -190,7 +203,7 @@ export const makeEventProcessor = <C extends ProcessorConfig<I>, I extends strin
         );
         if (!ready.ready) return 0;
 
-        const events = yield* deps.fetcher.fetchEvents(selectionById.get(id)!, ready.cursor, config.batchSize);
+        const events = yield* atMost("fetching the events", deps.fetcher.fetchEvents(selectionById.get(id)!, ready.cursor, config.batchSize));
         if (events.length === 0) return 0;
 
         // A span only for a poll that found something: an idle poll every second would be a span a second per processor, and says nothing.
@@ -214,7 +227,7 @@ export const makeEventProcessor = <C extends ProcessorConfig<I>, I extends strin
             })
           ).pipe(
             Effect.tapError((err) =>
-              err instanceof HandlerFailed ? deps.progressTracker.recordError(id, String(err.error), config.maxErrors) : Effect.void
+              err instanceof HandlerFailed ? recordFailure(err.error) : Effect.void
             ),
             Effect.catch((err): Effect.Effect<number, unknown> =>
               err instanceof CursorSuperseded
@@ -222,7 +235,7 @@ export const makeEventProcessor = <C extends ProcessorConfig<I>, I extends strin
                 : Effect.fail(err instanceof HandlerFailed ? err.error : err)
             ),
             Effect.flatMap((handled) =>
-              handled < 0 ? Effect.succeed(0) : Effect.as(deps.progressTracker.resetErrorCount(id), handled)
+              handled < 0 ? Effect.succeed(0) : Effect.as(resetErrorCount, handled)
             )
           );
 
@@ -239,21 +252,24 @@ export const makeEventProcessor = <C extends ProcessorConfig<I>, I extends strin
                     ? Effect.gen(function* () {
                         if (err.handled > 0) {
                           yield* fence;
-                          yield* deps.progressTracker.updateCursor(id, ready.cursor, ProgressCursorNS.after(events[err.handled - 1]!));
+                          yield* atMost("moving the cursor", deps.progressTracker.updateCursor(id, ready.cursor, ProgressCursorNS.after(events[err.handled - 1]!)));
                         }
                         return yield* Effect.fail(err.cause);
                       })
                     : Effect.fail(err)
                 ),
-                Effect.tapError((err) => (err instanceof LeadershipLost ? Effect.void : deps.progressTracker.recordError(id, String(err), config.maxErrors)))
+                Effect.tapError((err) => (err instanceof LeadershipLost ? Effect.void : recordFailure(err)))
               );
 
               yield* fence;
               // The same compare-and-set as the atomic path. Here the handler's effects are already done and cannot be undone, so a cursor that did not
               // move (another processor moved it first) only means this batch was handled twice, which at-least-once allows.
-              const moved = advance !== undefined ? yield* advance(id, ready.cursor, next) : (yield* deps.progressTracker.updateCursor(id, ready.cursor, next), true);
+              const moved = yield* atMost(
+                "moving the cursor",
+                advance !== undefined ? advance(id, ready.cursor, next) : Effect.as(deps.progressTracker.updateCursor(id, ready.cursor, next), true)
+              );
               if (!moved) yield* Effect.logWarning(`processor ${String(id)}: another processor moved the cursor first; this batch was handled twice`);
-              yield* deps.progressTracker.resetErrorCount(id);
+              yield* resetErrorCount;
               return handled;
             })
         ).pipe(Effect.withSpan("crablet.poller.batch", { attributes: { "crablet.processor": String(id), "crablet.batch.events": events.length } }));

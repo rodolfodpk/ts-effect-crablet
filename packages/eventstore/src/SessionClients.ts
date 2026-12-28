@@ -2,6 +2,7 @@ import { Context, Effect, Layer, Ref } from "effect";
 import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { PgClient } from "@effect/sql-pg";
+import { closesInTime } from "./WaitLimit.ts";
 
 // The connections that live as long as a process holds a role: the modules' LEADERS (session-level advisory locks on one reserved connection) and the LISTENs (one connection of their own).
 //
@@ -84,7 +85,7 @@ export const sessionClientsLayer = (config: PgClient.PgPoolConfig): Layer.Layer<
   Layer.effect(
     SessionClients,
     Effect.gen(function* () {
-      const context = yield* Layer.build(PgClient.layer(config));
+      const context = yield* Layer.build(closesInTime("the session connections' pool", PgClient.layer(config)));
       return {
         pg: Context.get(context, PgClient.PgClient),
         sql: Context.get(context, SqlClient.SqlClient),

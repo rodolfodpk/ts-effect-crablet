@@ -1,7 +1,7 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
-**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Group I
-is written; the other 79 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+**Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
+L, I and P are written; the other 29 scenarios are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
 ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
 without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -67,8 +67,8 @@ The tests use shorter settings and the same arithmetic, so that they take second
 
 ## The scenarios
 
-"Today" is what is known of the code as it is. **Measured** comes from the experiments of 2026-12-23, one or two runs each, on a laptop. *Expected* comes
-from reading the code, and may be wrong. A dash means not known.
+"Today" is what is known of the code as it is. Groups S, L, I and P are measured by their tests. Elsewhere, **Measured** comes from the experiments of 2026-12-23, one
+or two runs each, on a laptop, and *Expected* from reading the code, so it may be wrong. A dash means not known.
 
 ### S. One connection goes silent (30)
 
@@ -76,36 +76,52 @@ No FIN and no RST: the packets of one connection stop, and every other connectio
 
 | | Part | Silent at | Today |
 |---|---|---|---|
-| S01 | Command, its caller using `Effect.timeout` | `BEGIN` | *Expected: the timeout does not return* |
-| S02 | | a statement | – |
-| S03 | | the `COMMIT`, which never arrives | **Measured: a 2 s timeout had not returned after 15 s** |
-| S04 | | the answer to the `COMMIT` | *Expected: as S03* |
-| S05 | | the `ROLLBACK` after a refusal | – |
-| S06 | View, a plain projector | `BEGIN` | *Expected: stuck* |
-| S07 | | the projector's statement | **Measured: stuck; `stop` takes 5 s** |
-| S08 | | the cursor's move | *Expected: stuck* |
-| S09 | | the `COMMIT`, which never arrives | **Measured: stuck; `stop` does not end** |
-| S10 | | the answer to the `COMMIT` | **Measured: stuck; `stop` does not end** |
-| S11 | | the `ROLLBACK` after the projector failed | – |
-| S12 | View, `makeTransactionalViewProjector` | `RELEASE SAVEPOINT` | **Measured with a limit in the handler: stuck all the same** |
-| S13 | | `ROLLBACK TO SAVEPOINT` | – |
-| S14 | Automation | a read of `decide` | *Expected: stuck* |
-| S15 | | a statement of its command | *Expected: stuck* |
-| S16 | | its command's `COMMIT`, which never arrives | *Expected: stuck* |
-| S17 | | the answer to that `COMMIT` | *Expected: stuck* |
-| S18 | | the cursor's move | *Expected: stuck* |
-| S19 | Deadline | a statement of its command | *Expected: ends at `fireTimeoutMs`* |
-| S20 | | the answer to its command's `COMMIT` | *Expected: stuck, `fireTimeoutMs` or not* |
-| S21 | | a statement that records the firing | *Expected: stuck* |
-| S22 | | the firing's `COMMIT`, which never arrives | *Expected: stuck* |
-| S23 | | the answer to the firing's `COMMIT` | *Expected: stuck* |
-| S24 | Outbox | the cursor's move, after the publish | *Expected: stuck* |
-| S25 | Engine, on a view | reading the status | *Expected: stuck* |
-| S26 | | registering the processor | *Expected: stuck* |
-| S27 | | reading the cursor | *Expected: stuck* |
-| S28 | | fetching the events | *Expected: stuck* |
-| S29 | | recording an error | *Expected: stuck* |
-| S30 | | resetting the error count | *Expected: stuck* |
+| S01 | Command, its caller using `Effect.timeout` | `BEGIN` | **The timeout does not return** |
+| S02 | | a statement | The timeout returns, 5 s late |
+| S03 | | the `COMMIT`, which never arrives | **The timeout does not return** |
+| S04 | | the answer to the `COMMIT` | **The timeout does not return** |
+| S05 | | the `ROLLBACK` after a refusal | **The timeout does not return** |
+| S06 | View, a plain projector | `BEGIN` | **Stuck; `stop` does not end** |
+| S07 | | the projector's statement | **Stuck; `stop` takes 5 s** |
+| S08 | | the cursor's move | **Stuck; `stop` takes 5 s** |
+| S09 | | the `COMMIT`, which never arrives | **Stuck; `stop` does not end** |
+| S10 | | the answer to the `COMMIT` | **Stuck; `stop` does not end** |
+| S11 | | the `ROLLBACK` after the projector failed | **Stuck; `stop` does not end** |
+| S12 | View, `makeTransactionalViewProjector` | `RELEASE SAVEPOINT` | **Stuck; `stop` does not end** |
+| S13 | | `ROLLBACK TO SAVEPOINT` | **Stuck; `stop` does not end** |
+| S14 | Automation | a read of `decide` | **Stuck; `stop` takes 5 s** |
+| S15 | | a statement of its command | **Stuck; `stop` takes 5 s** |
+| S16 | | its command's `COMMIT`, which never arrives | **Stuck; `stop` does not end** |
+| S17 | | the answer to that `COMMIT` | **Stuck; `stop` does not end** |
+| S18 | | the cursor's move | **Stuck; `stop` takes 5 s** |
+| S19 | Deadline | a statement of its command | Works again 5 s after `fireTimeoutMs` |
+| S20 | | the answer to its command's `COMMIT` | **Stuck; `stop` does not end** |
+| S21 | | a statement that records the firing | **Stuck; `stop` takes 5 s** |
+| S22 | | the firing's `COMMIT`, which never arrives | **Stuck; `stop` does not end** |
+| S23 | | the answer to the firing's `COMMIT` | **Stuck; `stop` does not end** |
+| S24 | Outbox | the cursor's move, after the publish | **Stuck; `stop` takes 5 s** |
+| S25 | Engine, on a view | reading the status | **Stuck; `stop` takes 5 s** |
+| S26 | | registering the processor | **Stuck; `stop` takes 5 s** |
+| S27 | | reading the cursor | **Stuck; `stop` takes 5 s** |
+| S28 | | fetching the events | **Stuck; `stop` takes 5 s** |
+| S29 | | recording an error | **Stuck; `stop` takes 5 s** |
+| S30 | | resetting the error count | **Stuck; `stop` takes 5 s** |
+
+All thirty are written (2026-12-23), in `silent-connection.test.ts` of `commands`, `views`, `automations`, `deadlines` and `outbox`, with a control for each.
+"Stuck" is no recovery in 11 s, and in 40 s in one longer run. **Consistency held in all thirty:** nothing was lost, applied twice or skipped, and the outbox
+published one batch again, as it may. What fails is that the part works again.
+
+Where the connection goes silent decides the rest:
+
+| Silent at | Scenarios | Can the wait be interrupted? |
+|---|---|---|
+| A plain statement | 15 | Yes. A timeout or `stop` ends it, after the 5 s the driver waits for the answer to its cancel. But today only a deadline's command has a timeout (S19) |
+| `BEGIN`, `COMMIT`, `ROLLBACK`, `RELEASE` or `ROLLBACK TO SAVEPOINT` | 15 | **No.** The driver does not let it be interrupted, so neither a timeout nor `stop` ends it. A limit in the handler cannot help here |
+
+So a limit on the handler, alone, covers 15 of the 30. **What the proxy does not show:** it acknowledges every packet, so the operating system never gives the
+connection up. In a real partition it does, for a connection with data on the way, after minutes (about 15 with Linux's default settings).
+
+The tests on this branch ask for what the guarantees say: 28 of the 30 fail without the prototype of ADR-0060, and all pass with it (below).
 
 ### L. The database answers late (12)
 
@@ -113,12 +129,51 @@ The server's `lock_timeout` and `statement_timeout`, and the pool's `acquireTime
 
 | | Part | Another session holds a lock | A slow statement | A full pool |
 |---|---|---|---|---|
-| L01–L03 | Command | **Measured: `LockTimeoutError`** | **Measured: `StatementTimeoutError`** | **Measured: `ConnectionError`** |
-| L04–L06 | View | – | – | – |
-| L07–L09 | Automation | – | – | – |
-| L10–L12 | Deadline | – | – | – |
+| L01–L03 | Command | `LockTimeoutError`, no event | `StatementTimeoutError`, no event | `ConnectionError`, no event |
+| L04–L06 | View | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
+| L07–L09 | Automation | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
+| L10–L12 | Deadline | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
 
-L01–L03 exist as `wait-limits.test.ts` on the branch `docs/query-timeouts`, and are brought over.
+All twelve are written (2026-12-24): L01 to L03 in `wait-limits.test.ts` (commands), the rest in `late-database.test.ts` of `views`, `automations` and
+`deadlines`. L04 to L12 run twice: with a fault that ends in time, and with one that lasts as long as the processor takes to give up. Consistency held in all.
+
+- **A short fault passes by itself.** The work was handled within 0.2 s of its end.
+- **A long one stops the processor for good.** A lock or a slow statement that outlasts `maxErrors` failures in a row marks it `FAILED`. When the database is
+  well again it stays stopped until an operator resumes it. With the default 10 failures and a `lock_timeout` of 5 s, that is about a minute.
+- **With no limit, the same lock is only a wait.** The view counts nothing and goes on when the lock is free. So setting `lock_timeout` for the processors'
+  connections, which guards the commands, makes a long lock worse for them.
+- **A full pool never stops one,** because the engine's own reads find no connection first, and those are not counted.
+- **Slow and within the limits is not a failure:** a control for each module.
+
+The table and the list say what the code does without the prototype. The tests on this branch hold it to the prototype's answer: nothing is counted.
+
+### The prototype (branch `prototype/wait-limits`, 2026-12-24)
+
+Not a decision: ADR-0060 is still proposed. "Today" in the tables above is the code without it. What it adds:
+
+- **A wait that can be left** (`@crablet/eventstore/WaitLimit`). An interrupted wait has 2 s to end by itself; after that the caller goes on, and the transaction
+  ends in the background. The command executor uses it, so a caller's `Effect.timeout` returns.
+- **A limit on each wait:** `batchTimeoutMs` (views) and `eventTimeoutMs` (automations), 30 s; `databaseTimeoutMs` (the engine's own statements, every module),
+  15 s; and recording a deadline's firing, under `fireTimeoutMs`.
+- **A lock or statement timeout does not count toward `maxErrors`.** A handler's own timeout does.
+
+| Measured, ten times each | Result |
+|---|---|
+| Group S | All 30 work again and stop; consistency held. The work went on after 3 to 6 s, with limits of 1 to 2 s; `stop` took under 1 s; a caller with a timeout of 1 s was answered within 3 s |
+| Group L | Nothing counted, no processor gave up, all went on by themselves |
+
+What it does not solve:
+
+- **The driver's pool does not close** in the 11 processor scenarios where `BEGIN`, `COMMIT`, `ROLLBACK` or a savepoint statement got no answer (S06, S09 to S13, S16, S17, S20, S22, S23).
+  `Crablet.layer` now waits for it at most 5 s, logs a warning and goes on, so a process that was asked to stop exits (P05, P06). Two things stay: while the process
+  runs, the connection takes a place in the pool until the operating system gives it up; and a program that ends with no signal, and does not call
+  `process.exit`, stays until then too.
+- **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
+  holds back delivery on the whole server, the controls' included. Today the framework only warns when it is off.
+- **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
+- **A database that is slow with no server limits** still reaches the handler's own timeout, which counts.
+
+Not in it: the retry of a lock timeout and the 503 of the command API (ADR-0060, decisions 5 and 6).
 
 ### P. A real process is signalled (8)
 
@@ -131,7 +186,20 @@ Two operating-system processes run the same module against one database, under l
 | P05, P06 | `SIGTERM` while a `COMMIT` is on a silent connection | The process exits within the bound of `stop` |
 | P07, P08 | `SIGSTOP` for longer than the lease, then `SIGCONT` | The other leads; the old one comes back as a follower and changes nothing |
 
-Today: – for all eight. P05 and P06 also show whether closing the pool waits for the silent connection.
+All eight are written (2026-12-24), in `process-signals.test.ts` of `@crablet/app`: an application on `Crablet.layer` under `NodeRuntime.runMain`, with a lease of
+2 s. Measured ten times each with the prototype (with the limit on closing the pool, branch `prototype/bounded-pool-close`), and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
+
+| | With the prototype | Without it |
+|---|---|---|
+| P01, P02 | The other works after 0.2 to 0.8 s | The same |
+| P03, P04 | It exits within 0.2 s; the other works after 0.2 to 0.7 s | The same |
+| P05, P06 | The other works after 2.2 to 2.8 s, and the process exits after 7.0 to 7.1 s | **The other does not lead in 20 s**: the process hangs with the lock. It does not exit either |
+| P07, P08 | The other works after 2.1 to 2.9 s; the old one is a follower that can lead again | The same |
+
+In P05 and P06 the 7 s are the 2 s an interrupted wait is given and the 5 s the pool is given to close. Before the pool had a limit the process did not exit until the
+network gave the connection up. Two more runs of P05 cut the **whole** network of the process and then stop it, with one pool and with a second one for the lock and
+LISTEN: the other works after 2.2 to 2.7 s, and the process exits after 5 or 10 s, depending on where the cut falls. All are within the 30 s an orchestrator
+gives by default (Kubernetes).
 
 ### D. Postgres itself goes away (6)
 
@@ -248,6 +316,7 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
 | Tool | Where | Note |
 |---|---|---|
 | A proxy that cuts everything, or silences one connection at a chosen statement | `@crablet/test-support/FaultProxy` | Replaced the copies in `leader-partition.test.ts` and `zombie-transaction.test.ts` |
+| The steps of a silent-connection scenario, the same for every module | `@crablet/test-support/SilentConnection` | Knows no module: it is given how to start, give work and see it done |
 | A runner that starts a Node process, waits until it is ready, and signals it | `@crablet/test-support/TestProcess` | Knows no module; each package brings its own small program |
 | A durable test database that can restart in place | `@crablet/test-support/DurableTestDb` | The usual one runs with `fsync=off`, `synchronous_commit=off` and its data in memory, so a crash could lose confirmed writes by itself |
 | A recorder of what each client asked and was answered, and a checker of the rules | the wallet's tests, `test/support/consistency/` | It needs a domain with rules to break, so it does not belong in a package below. The checker is a pure function, with unit tests of its own |
@@ -280,11 +349,13 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Group I done.**
-4. A prototype of the limits, on a branch of its own, against the same scenarios.
+3. The scenarios against the code as it is. **Groups S, L, I and P done.**
+4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L and P.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 
 ## Decisions for the maintainer
 
-1. Whether a command's caller should have a time bound, once S01 to S05 are measured.
+1. Whether a command's caller should have a time bound. S01 to S05 are measured: in four of the five its own timeout does not return.
+2. Whether a lock or statement timeout counts toward `maxErrors`. ADR-0060 (decision 3) counts the handler's own timeout, and says that a database that is slow
+   for long can stop a processor. L04, L05, L07, L08, L10 and L11 show that it also happens today, as soon as an operator sets the server's limits.

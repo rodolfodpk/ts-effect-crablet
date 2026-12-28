@@ -66,9 +66,10 @@ export const makeAutomationsProcessor = (
       idColumn: "automation_name"
     });
     const fetcher = yield* makeSqlEventFetcher();
+    const { eventTimeoutMs, ...polling } = deps.config ?? {};
     const automations = withOverridesByName("automations", deps.automations, (a) => a.automationName, deps.overrides ?? {});
-    const handler: EventHandler<string, unknown, AutomationsRunRequirements> = makeAutomationEventHandler(automations, executeDecision);
-    const configs = makeAutomationProcessorConfigs(deps.config, automations);
+    const handler: EventHandler<string, unknown, AutomationsRunRequirements> = makeAutomationEventHandler(automations, executeDecision, eventTimeoutMs);
+    const configs = makeAutomationProcessorConfigs(polling, automations);
     const handlerByName = new Map(automations.map((h) => [h.automationName, h] as const));
 
     const wakeups = yield* Effect.service(Wakeups);
@@ -76,7 +77,7 @@ export const makeAutomationsProcessor = (
 
     return yield* makeEventProcessor({
       configs,
-      leaderRetryIntervalMs: resolvePollingConfig(deps.config).leaderElectionRetryIntervalMs,
+      leaderRetryIntervalMs: resolvePollingConfig(polling).leaderElectionRetryIntervalMs,
       fetcher,
       handler,
       progressTracker,

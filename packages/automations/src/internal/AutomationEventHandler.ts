@@ -1,4 +1,4 @@
-import { Effect, Metric } from "effect";
+import { Data, Duration, Effect, Metric } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 import type { StoredEvent } from "@crablet/eventstore";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
@@ -7,7 +7,12 @@ import type { EventHandler } from "@crablet/event-poller/EventHandler";
 import type { Command } from "@crablet/commands/Command";
 import type { IdempotencyMismatch } from "@crablet/commands/Errors";
 import * as AutomationMetrics from "@crablet/metrics-otel/AutomationMetrics";
+import { leavable } from "@crablet/eventstore/WaitLimit";
 import type { AutomationHandler } from "../AutomationHandler.ts";
+import { defaultAutomationEventTimeoutMs } from "../AutomationsConfig.ts";
+
+// An automation that took longer than the module's `eventTimeoutMs` over one event.
+export class AutomationEventTimedOut extends Data.TaggedError("AutomationEventTimedOut")<{ readonly message: string }> {}
 
 // Same withEventContext primer as ViewProjector.ts and @crablet/deadlines - duplicated locally rather than shared, same
 // precedent as outbox/views never sharing code with each other.
@@ -38,7 +43,8 @@ export const makeAutomationEventHandler = <R = never>(
   // `AutomationHandler<any, any, any>` - see AutomationsDeps.automations (AutomationsModule.ts) on why this
   // registry is type-erased at the internal-wiring boundary, never in the public API.
   handlers: ReadonlyArray<AutomationHandler<any, any, any>>,
-  executeDecision: ExecuteDecision<R>
+  executeDecision: ExecuteDecision<R>,
+  eventTimeoutMs: number = defaultAutomationEventTimeoutMs
 ): EventHandler<string, unknown, R> => {
   const byName = new Map(handlers.map((h) => [h.automationName, h] as const));
 
@@ -55,15 +61,18 @@ export const makeAutomationEventHandler = <R = never>(
       AutomationMetrics.decide,
       Effect.gen(function* () {
         for (const event of events) {
-          const decisions = yield* automation.decide(event);
-          for (const decision of decisions) {
-            if (decision._tag === "ExecuteCommand") {
-              yield* withEventContext(
-                event,
-                executeDecision(automation.command, decision.input)
-              );
+          yield* Effect.gen(function* () {
+            const decisions = yield* automation.decide(event);
+            for (const decision of decisions) {
+              if (decision._tag === "ExecuteCommand") yield* withEventContext(event, executeDecision(automation.command, decision.input));
             }
-          }
+          }).pipe(
+            leavable,
+            Effect.timeoutOrElse({
+              duration: Duration.millis(eventTimeoutMs),
+              orElse: () => Effect.fail(new AutomationEventTimedOut({ message: `automation "${automationName}": the event at position ${event.position} took longer than ${eventTimeoutMs} ms` }))
+            })
+          );
         }
         yield* Metric.update(Metric.withAttributes(AutomationMetrics.eventsProcessed, { automation: automationName }), events.length);
         return events.length;

@@ -2,8 +2,9 @@
 // table that is not there yet, a follower, a lock that cannot be asked for, wake-ups for other types, the poll metrics, and the stream of wake-ups
 // failing. All in memory, with the TestClock where the loop runs.
 import { describe, expect, test } from "bun:test";
-import { Cause, Effect, Exit, Layer, Logger, Metric, Queue, Ref, Stream } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer, Logger, Metric, Queue, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
+import { ConnectionError, LockTimeoutError, SqlError, StatementTimeoutError } from "effect/sql/SqlError";
 import type { StoredEvent } from "@crablet/eventstore";
 import type { LeaderHandle } from "@crablet/eventstore/Leader";
 import type { WakeupBatch } from "@crablet/eventstore/Listen";
@@ -125,6 +126,44 @@ describe("a batch in one transaction (atomically, with advanceCursor)", () => {
     await run(Effect.andThen(tracker.autoRegister(id, "i"), tracker.recordError(id, "earlier", 10)));
     expect(await run(handle.service.process(id))).toBe(0);
     expect(await run(errorCount)).toBe(1);
+  });
+});
+
+describe("a database that is late (ADR-0060)", () => {
+  const cause = new Error("from the server");
+  const failingWith = (error: unknown): EventHandler<string, unknown, never> => ({ handle: () => Effect.fail(error) });
+  const cases = [
+    { what: "a lock timeout", error: new SqlError({ reason: new LockTimeoutError({ cause }) }), counted: 0 },
+    { what: "a statement timeout", error: new SqlError({ reason: new StatementTimeoutError({ cause }) }), counted: 0 },
+    { what: "any other database error", error: new SqlError({ reason: new ConnectionError({ cause }) }), counted: 1 }
+  ];
+  const paths: ReadonlyArray<{ readonly name: string; readonly deps: Partial<EventProcessorDeps<ProcessorConfig<string>, string>> }> = [
+    { name: "in one transaction", deps: { atomically: (effect) => effect } },
+    { name: "without a transaction", deps: {} }
+  ];
+  for (const { counted, error, what } of cases) {
+    for (const { deps, name } of paths) {
+      test(`${what} in the handler, ${name}, counts ${counted} toward maxErrors; the cursor stays`, async () => {
+        const { handle, errorCount, position, id } = await run(build({ handler: failingWith(error), deps }));
+        expect(await run(Effect.flip(handle.service.process(id)))).toBe(error);
+        expect([await run(position), await run(errorCount)]).toEqual([0n, counted]);
+      });
+    }
+  }
+
+  test("a statement of the engine's own that does not answer fails the poll after `databaseTimeoutMs`, and is not counted", async () => {
+    await inClock(
+      Effect.gen(function* () {
+        const { handle, errorCount, id } = yield* build({ deps: { fetcher: { fetchEvents: () => Effect.uninterruptible(Effect.never) } } });
+        const poll = yield* Effect.forkChild(Effect.flip(handle.service.process(id)));
+        yield* settle;
+        yield* TestClock.adjust(defaultPollingConfig.databaseTimeoutMs);
+        yield* settle;
+        yield* TestClock.adjust("2 seconds");
+        expect(String(yield* Fiber.join(poll))).toContain("fetching the events took longer than 15000 ms");
+        expect(yield* errorCount).toBe(0);
+      })
+    );
   });
 });
 

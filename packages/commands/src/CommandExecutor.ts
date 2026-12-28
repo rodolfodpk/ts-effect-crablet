@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Metric, Schedule } from "effect";
 import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
+import { leavable } from "@crablet/eventstore/WaitLimit";
 import { EventStore } from "@crablet/eventstore";
 import { CommandAuditStore } from "./CommandAuditStore.ts";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
@@ -181,7 +182,8 @@ export const CommandExecutorLive = Layer.effect(
         CommandMetrics.handle,
         // The wake-up for what the attempt appended goes out only after this transaction has committed (ADR-0021).
         // `requireFreshTransaction`: the append must be this transaction's first write, so its events sort after everything the command read (ADR-0033).
-        withServices(eventStore.withWakeups(sql.withTransaction(CorrelationContext.requireFreshTransaction(
+        // `leavable`: a caller's timeout, or a processor's `stop`, ends the wait even when the transaction's connection answers nothing (ADR-0060).
+        leavable(withServices(eventStore.withWakeups(sql.withTransaction(CorrelationContext.requireFreshTransaction(
           Effect.gen(function* () {
             const result = yield* runHandler(handler, command, definition.name);
             // An idempotent result (a repeat, or a decision that does nothing) has done nothing, so nothing of this attempt may stay: roll the transaction back. A command cannot append
@@ -195,7 +197,7 @@ export const CommandExecutorLive = Layer.effect(
           })
         )).pipe(
           Effect.catch((error) => (isDeadlock(error) ? Effect.fail(deadlockConflict) : Effect.fail(error)))
-        ))).pipe(
+        )))).pipe(
           Effect.catch((error) => (error instanceof RolledBackIdempotent ? Effect.succeed(error.result) : Effect.fail(error))),
           Effect.tap((result) => {
             if (!result.wasIdempotent) return Effect.void;

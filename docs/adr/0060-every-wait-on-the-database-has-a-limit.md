@@ -1,0 +1,153 @@
+# ADR-0060: Every wait on the database has a limit
+
+## Status
+
+**Proposed** (2026-12-23, revised 2026-12-24 with what the tests measured). Nothing is merged. A prototype of decisions 2, 3, 4, 7 and 8 exists on the local
+branch `prototype/bounded-pool-close`; decisions 5 and 6 are not built.
+
+The maintainer approved the choices marked "(approved)" on 2026-12-23. Those marked "(new)" come from the tests and are still to be approved. The record is
+accepted, changed or dropped after "Before accepting".
+
+## Context
+
+A statement can wait for a lock, run for too long, wait for a free connection, or be sent on a connection that no longer answers. Some of these waits have a
+limit today and some have none:
+
+| Part | Today |
+|---|---|
+| The leader's lock session | checks bounded by `verifyTimeout` (2 s); the server ends a silent session after `serverIdleTimeout` (15 s, [ADR-0045](0045-a-leader-session-ends-itself-when-the-leader-goes-silent.md)) |
+| Outbox, deadlines | 30 s for one publish or one firing's command ([ADR-0036](0036-outbox-delivery-event-id-timeout-and-partial-progress.md), [ADR-0043](0043-a-deadline-is-an-event-in-the-log.md)); recording the firing has none |
+| A view's batch, an automation's event | none |
+| The poller's own statements (status, cursor, events, errors), in every module | none |
+| A command | none; only a `Conflict` and a deadlock are retried |
+| A free connection from the pool | none unless the application sets `acquireTimeout` |
+| Closing the pool | none: it waits until every connection was given back |
+| The command API | a timeout is a `SqlError`, answered with the generic 500 |
+
+A hung batch is the worst of these: the leader's heartbeat runs on another session and keeps passing, so nothing fails and nobody takes over. It is the
+problem ADR-0036 solved for a publish.
+
+### What the tests showed
+
+The scenarios and their results are in `docs/history/plans/resilience-tests.md`, on the test branches. The numbers are from one laptop, with limits of 1 to 2 s
+instead of the defaults. **Consistency held in every scenario**, with the prototype and without it: what fails today is that the work goes on.
+
+| Fault | Today | With the prototype |
+|---|---|---|
+| One connection goes silent (30 places) | 28 of the 30 fail: the processor stays stuck, or the caller's own `Effect.timeout` does not return | All 30 work again, after 3 to 6 s; `stop` takes under 1 s; a caller with a timeout of 1 s is answered within 3 s |
+| A long lock or slow statement, with the server's limits set | The processor is marked `FAILED`, and stays stopped when the database is well again | Nothing is counted; it goes on by itself |
+| `SIGTERM` while a `COMMIT` gets no answer | The process does not exit and keeps the lock: no other process leads in 20 s | It exits after 7 s; the other works after 2.2 to 2.8 s |
+| `SIGTERM` with the whole network of the process cut | Not measured | It exits after 5 or 10 s; the other works after 2.2 to 2.7 s |
+
+Each row was repeated ten times with the prototype. "Today" is one run for `SIGTERM`; "stuck" is no recovery in 11 s, and in 40 s in one longer run.
+
+**Why a timeout alone is not a limit.** `Effect.timeout` interrupts, and then waits until the interruption has ended:
+
+- a plain statement ends after the 5 s the driver waits for the answer to its cancel request;
+- `BEGIN`, `COMMIT`, `ROLLBACK` and the savepoint statements run uninterruptibly in the driver. On a silent connection that wait ends only when the operating
+  system gives the connection up: minutes (about 15 with Linux's default settings). Half of the 30 places are of this kind.
+
+`keepAlive` is not a query timeout: its probes run only while no sent data awaits acknowledgement.
+
+## Decision
+
+1. **The server's limits are the operator's, and one of them is required** (new).
+   - **Required: `idle_in_transaction_session_timeout`**, 15 s to start from. Leaving a silent connection frees the caller, not the server: the transaction stays
+     open there, and holds back the delivery of every event after it, to every processor. In a run with this setting off, most scenarios did not recover.
+   - Recommended on the application's role: `lock_timeout` and `statement_timeout`, and `acquireTimeout` on the pool. `lock_timeout` stays above
+     `deadlock_timeout` (1 s by default), so a deadlock is still reported as one. Migrations run under another role.
+   - The framework does not set the server settings, for the reason it does not set them today: a pooler may refuse startup parameters it does not know. It goes
+     on warning when the required one is off. Whether it should refuse to start instead is an open question below.
+
+2. **A view's batch and an automation's event have a limit, on by default: 30 s** (approved).
+   - Views: `batchTimeoutMs`, around the projector's handling of the batch. The transaction around it (its `BEGIN`, cursor and `COMMIT`) is waited for at most
+     `batchTimeoutMs + databaseTimeoutMs`.
+   - Automations: `eventTimeoutMs`, around one event: its `decide` and the commands it decided. `decide` can hang as well as a command.
+   - Deadlines: recording a firing gets the existing `fireTimeoutMs`, as its command has (new).
+   - Each is an option of its module, like `publishTimeoutMs` and `fireTimeoutMs`, not of the shared `PollingConfig`: the outbox and the deadlines would
+     otherwise be given a setting they do not use.
+
+3. **A handler's own timeout counts toward `maxErrors`** (approved); **a lock or statement timeout of the server does not** (new).
+   - The first may be the handler's fault: a `decide` or a projector that hangs. The limit is therefore inside the handler, where the engine records what fails.
+     A view's batch is rolled back and its cursor does not move. An automation's batch is delivered again; a command that had committed is answered by its
+     `idempotentBy` or the backstop ([ADR-0035](0035-the-same-trigger-cannot-append-the-same-request-twice.md)).
+   - The second says that the database is late. Counting it made `lock_timeout`, set to guard the commands, stop the processors for good. The batch is tried
+     again for as long as it takes, and the lag shows it. The engine knows it by the `SqlError`: a handler that wraps it in an error of its own is counted.
+
+4. **The engine limits its own statements, for every module: `databaseTimeoutMs`, 15 s** (the default is new). Status, registration, cursor, fetch and the error
+   count are outside the handler, so no module's option reaches them. Every module uses it, so it belongs to `PollingConfig`. One that takes too long fails the
+   tick, and the next poll tries again. It does not count toward `maxErrors`: no handler failed.
+
+5. **The executor retries a `LockTimeoutError`** (approved, not built), within the command's `retries`, each time in a fresh transaction. When the retries run out
+   the caller gets the original `SqlError`, **not** a `Conflict` as a deadlock gives: the decision was not stale, and the API must be able to tell the two apart.
+   A `StatementTimeoutError` is not retried (it would add load to a database that is already slow), nor is a `ConnectionError` (its `COMMIT` may have been
+   applied).
+
+6. **The command API answers a lock or statement timeout with 503 and `Retry-After`** (approved, not built). Every other `SqlError` stays a 500. That includes a
+   full pool: it arrives as a `ConnectionError`, as a lost `COMMIT` does, and the API must not suggest that both are equally safe to repeat.
+
+7. **A wait can be left** (new). An interrupted wait gets 2 s to end by itself, which is ample for a healthy database to cancel and roll back. After that the
+   caller goes on, and the transaction ends in the background. The limits above, `stop` and the command executor all use it, so a caller's `Effect.timeout`
+   returns. **What is left behind may still commit**, so only what is safe to do again is left:
+   - a view's batch: its cursor moves in the same transaction, and only from where the batch started
+     ([ADR-0032](0032-the-cursor-moves-only-from-where-its-batch-started.md));
+   - a command: its outcome is not known to the caller, who repeats it only under the same idempotency key.
+
+8. **Closing the pool is waited for at most 5 s** (new), in `Crablet.layer`, for its pool and for the separate pool of the session connections. After that it logs a
+   warning and goes on. Under `NodeRuntime.runMain` a process that was asked to stop then exits, and its connections end with it.
+
+A command gets no total limit by default. An application that wants one uses `Effect.timeout`, which now returns, and treats the outcome as unknown.
+
+## Consequences
+
+- **An upgrade can fail what used to pass.** A view batch or an automation event that takes more than 30 s now fails. The upgrade note says so, and how to
+  raise the limit or lower `batchSize`.
+- **A handler that is slow for long can still stop its processor.** Ten of its own timeouts in a row, a little over 5 minutes with the defaults, mark it
+  `FAILED`, and an operator resumes it. A slow database with no `statement_timeout` ends here too: the engine cannot tell the two apart.
+- **A statement that is always too slow for `statement_timeout` is tried for ever.** Nothing marks the processor `FAILED`: the lag is the only sign, so it needs
+  an alert.
+- **`lock_timeout` applies to each lock**, and one append can take several. With decision 5, the bound of an append is about
+  `statement_timeout x (retries + 1)`: 60 s with 15 s and the default 3 retries. That is longer than many HTTP clients wait, and longer than `eventTimeoutMs` and
+  `fireTimeoutMs`: an automation's or a deadline's command would then end by the handler's timeout, which counts, and undo part of decision 3. To be settled
+  when decision 5 is built.
+- **The limits are not exact.** Leaving a wait adds up to 2 s. With the defaults a view's batch is left after 47 s at most.
+- **A connection that was left takes a place in the pool** until the operating system gives it up. The driver offers no way to end it. Several in a row could
+  use up the pool; that is not measured yet (C03, C04).
+- **A program that ends without a signal and without `process.exit`** still stays until then.
+- **The HTTP contract changes**: a new response on every command endpoint, so the descriptions in `docs/api/` are regenerated.
+
+## Before accepting
+
+| Check | State |
+|---|---|
+| A held lock, a slow statement and a full pool each fail in time and leave no event | Done (L01 to L03) |
+| The same under a view, an automation and a deadline: nothing is counted, and it goes on by itself | Done (L04 to L12) |
+| One silent connection, in every kind of statement, for commands, all four modules and the engine's own statements | Done (S01 to S30) |
+| A real process killed, stopped or frozen, with a silent `COMMIT` too | Done (P01 to P08) |
+| A request that is repeated during and after a fault is done once | Done (I01 to I10), before the prototype; they also pass with it, in the full suite |
+| A projector or a `decide` that never ends, with no database involved, and healthy work that is slower than its limit | To do (H01 to H03) |
+| `idle_in_transaction_session_timeout` off, and one connection after another going silent until the pool is empty | To do (C01 to C04) |
+| Postgres restarts, crashes, or is away for 60 s | To do (D01 to D06) |
+| Random histories from many clients, checked against the consistency rules, faults included | To do (K01 to K16) |
+| A lock timeout is retried and succeeds; with the retries used up the error is still a `LockTimeoutError` | To do, with decision 5 |
+| HTTP: 503 with `Retry-After` for the two timeouts, 409 for a conflict, 500 for a full pool | To do, with decision 6 |
+
+### Open questions for the maintainer
+
+1. **Should a module refuse to start when `idle_in_transaction_session_timeout` is off?** Recommended: no, keep the warning. Refusing would stop applications that
+   run today, over a setting that not every team controls.
+2. **Should a command have a limit by default?** Recommended: no, as above. The cost: on a silent connection, a caller with no timeout of its own, an HTTP request
+   included, waits until the operating system gives the connection up.
+
+## Alternatives considered
+
+- **One `batchTimeoutMs` in `PollingConfig`.** One setting for every module, but the outbox and the deadlines already have theirs, and for an automation the
+  unit that can be repeated is an event.
+- **Only a limit on the handler**, as this record first proposed. It covers the plain statements, 15 of the 30 places, and none of the uninterruptible ones.
+- **A limit around the whole tick.** It would cover the reads, the handler and the cursor at once, but it could not say which of them failed, so it could not
+  decide what counts toward `maxErrors`.
+- **Counting a lock or statement timeout toward `maxErrors`**, as this record first implied. A processor stops for good over a fault that has passed.
+- **`Effect.timeout` in the executor for every command.** The caller could not tell whether the command had committed, by default and without asking for it.
+- **Turning a lock timeout into a `Conflict`.** The simplest change, but it answers 409 for a decision that was never stale.
+- **`transaction_timeout`** (Postgres 17 and later). It bounds a whole transaction on the server, but ends the session, and a client whose connection is silent
+  does not hear of it. To be weighed if the limits above are not enough.

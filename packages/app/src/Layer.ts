@@ -6,6 +6,7 @@ import { EventStore, makeEventStoreLayer, type EventStoreConfig } from "@crablet
 import { sessionClientsLayer } from "@crablet/eventstore/SessionClients";
 import { CommandAuditStore, CommandAuditStoreLive } from "@crablet/commands/CommandAuditStore";
 import { ProcessConnections, ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
+import { closesInTime } from "@crablet/eventstore/WaitLimit";
 import { CommandExecutor, CommandExecutorLive } from "@crablet/commands";
 import { AuditConfigRef, type AuditConfig } from "@crablet/commands/CommandAudit";
 import { defaultInstanceId } from "@crablet/event-poller/InstanceId";
@@ -70,6 +71,6 @@ export const layer = (pg: PgConfig, options: CrabletOptions = {}): Layer.Layer<S
       options.session === undefined ? Layer.empty : sessionClientsLayer(named(options.session, identity)),
       Layer.succeed(ProcessIdentityRef, identity)
     ),
-    PgClient.layer(named(pg, identity))
+    closesInTime("the connection pool", PgClient.layer(named(pg, identity)))
   );
 };

@@ -4,6 +4,7 @@ import { HandledPrefix, type EventHandler } from "@crablet/event-poller/EventHan
 import type { Command } from "@crablet/commands/Command";
 import { DeadlineScheduled, outcomeOfFailure, outcomeOfResult, type Firing } from "@crablet/commands/Deadline";
 import * as DeadlineMetrics from "@crablet/metrics-otel/DeadlineMetrics";
+import { waitAtMost } from "@crablet/eventstore/WaitLimit";
 import type { ExecutionResult } from "@crablet/commands/ExecutionResult";
 import { withEventContext } from "./EventContext.ts";
 
@@ -51,7 +52,7 @@ export const makeDeadlineEventHandler = <R = never>(
           return failed === undefined ? Effect.fail(error) : Effect.succeed(failed);
         })
       );
-      if (yield* recordFiring(deadline, outcome)) {
+      if (yield* waitAtMost(fireTimeoutMs, `deadline at position ${deadline.position}: recording its firing`, recordFiring(deadline, outcome))) {
         yield* Metric.update(Metric.withAttributes(DeadlineMetrics.fired, { outcome: outcome.outcome }), 1);
       }
     });

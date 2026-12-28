@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import type { StoredEvent } from "@crablet/eventstore";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
-import { makeAutomationEventHandler, type ExecuteDecision } from "../src/internal/AutomationEventHandler.ts";
+import { AutomationEventTimedOut, makeAutomationEventHandler, type ExecuteDecision } from "../src/internal/AutomationEventHandler.ts";
 import { handlerOf } from "./fixtures/handlerOf.ts";
 import { executeCommand, noOp } from "../src/AutomationDecision.ts";
 import { testCommand } from "./fixtures/testCommand.ts";
@@ -128,5 +128,16 @@ describe("makeAutomationEventHandler", () => {
 
     expect(handled).toBe(3);
     expect(decidedPositions).toEqual([1n, 2n, 3n]);
+  });
+
+  test("the limit is for each event, over its decide and its commands: one that hangs in either fails the batch", async () => {
+    const execute: ExecuteDecision = () => Effect.never;
+    const timedOut = (position: bigint) => new AutomationEventTimedOut({ message: `automation "hung": the event at position ${position} took longer than 40 ms` });
+    const inDecide = handlerOf("hung", testCommand, (event) => (event.position === 2n ? Effect.never : Effect.succeed([noOp()])));
+    expect(await Effect.runPromise(Effect.flip(makeAutomationEventHandler([inDecide], execute, 40).handle("hung", [fakeEvent(1n), fakeEvent(2n)])))).toEqual(timedOut(2n));
+    const inCommand = handlerOf("hung", testCommand, () => Effect.succeed([executeCommand({ orderId: "1" })]));
+    expect(await Effect.runPromise(Effect.flip(makeAutomationEventHandler([inCommand], execute, 40).handle("hung", [fakeEvent(1n)])))).toEqual(timedOut(1n));
+    const slowish = handlerOf("hung", testCommand, () => Effect.as(Effect.sleep(200), [noOp()]));
+    expect(await Effect.runPromise(makeAutomationEventHandler([slowish], execute, 350).handle("hung", [fakeEvent(1n), fakeEvent(2n)]))).toBe(2);
   });
 });

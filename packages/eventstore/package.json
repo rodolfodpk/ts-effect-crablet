@@ -32,6 +32,7 @@
     "./NotifyPayload": "./src/NotifyPayload.ts",
     "./ReadSnapshot": "./src/ReadSnapshot.ts",
     "./TagCodec": "./src/TagCodec.ts",
+    "./WaitLimit": "./src/WaitLimit.ts",
     "./spec/Spec": "./src/spec/Spec.ts",
     "./testing/InMemoryEventStore": "./src/testing/InMemoryEventStore.ts",
     "./testing/EventStoreScenario": "./src/testing/EventStoreScenario.ts"
@@ -39,7 +40,7 @@
   "crablet": {
     "coverage": { "lines": 99.4 },
     "typeEscapes": { "src": 10, "test": 35 },
-    "internal": ["./CorrelationContext", "./Leader", "./Listen", "./NotifyPayload", "./ReadSnapshot", "./ServerSettings", "./TagCodec"]
+    "internal": ["./CorrelationContext", "./Leader", "./Listen", "./NotifyPayload", "./ReadSnapshot", "./ServerSettings", "./TagCodec", "./WaitLimit"]
   },
   "dependencies": {
     "effect": "4.2.0",
