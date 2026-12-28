@@ -45,6 +45,21 @@ describe("startFaultProxy", () => {
       assert.equal(await outcome(client.end()), "done");
     }));
 
+  // On Linux a proxy without `noDelay` took 46 ms for each. The median, so that a busy machine's slow moments do not count.
+  it("with no fault it takes no time worth mentioning, statement after statement", { timeout: 20_000 }, () =>
+    withProxy(async (proxy) => {
+      const client = await connect(proxy);
+      const took: Array<number> = [];
+      for (let i = 0; i < 41; i++) {
+        const from = performance.now();
+        await client.query("SELECT $1::int AS n", [i]);
+        took.push(performance.now() - from);
+      }
+      await client.end();
+      const median = took.sort((a, b) => a - b)[20];
+      assert.ok(median !== undefined && median < 20, `${median} ms a statement`);
+    }));
+
   it("the COMMIT that never arrives: one connection is silent, nothing is committed, and the others work", { timeout: 20_000 }, () =>
     withProxy(async (proxy) => {
       const lost = proxy.silence({ statement: /^COMMIT/, after: /INSERT INTO proxied/, side: "request" });

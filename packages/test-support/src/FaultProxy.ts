@@ -55,8 +55,9 @@ export const startFaultProxy = async (target: { readonly host: string; readonly 
   const silentSockets = new Set<net.Socket>();
   let cut = false;
 
-  const server = net.createServer((client) => {
-    const upstream = net.connect(target.port, target.host);
+  // `noDelay` on both sides: it passes a statement on in several small writes, and Linux would hold each back for the answer to the one before, 46 ms a statement.
+  const server = net.createServer({ noDelay: true }, (client) => {
+    const upstream = net.connect({ port: target.port, host: target.host, noDelay: true });
     const reader = new FrontendReader();
     // the rules whose `after` this connection has satisfied
     const ready = new Set<Armed>();
