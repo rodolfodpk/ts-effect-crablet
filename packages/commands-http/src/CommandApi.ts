@@ -7,12 +7,12 @@ import type { Command } from "@crablet/commands/Command";
 import type { AnyCommandContract } from "@crablet/commands/Contract";
 import type { IdempotencyMismatch, InvalidInput, KindedError } from "@crablet/commands/Errors";
 import type { AppendTooLarge, Conflict } from "@crablet/eventstore/AppendErrors";
-import { CommandApiBadRequest, CommandConflict, CommandApiUnexpectedError, CommandIdempotencyMismatch, problemSchemaOf, type ProblemBody } from "./ProblemDetail.ts";
+import { CommandApiBadRequest, CommandConflict, CommandApiUnexpectedError, CommandDatabaseLate, CommandIdempotencyMismatch, problemSchemaOf, type ProblemBody } from "./ProblemDetail.ts";
 
 // The command API's description: ONE route per exposed command, `POST {basePath}/{name}`, whose request
 // body is the command's own input schema, plus `GET {basePath}` listing the exposed commands with their
 // input schemas. Each route documents exactly the failures that command can have: the framework's own
-// (bad payload 400, stale decision 409, unexpected 500) and the domain errors the command declared (status
+// (bad payload 400, stale decision 409, reused request id 422, unexpected 500, late database 503) and the domain errors the command declared (status
 // from the error's kind, body typed with the error's own fields). Problems are `application/problem+json`.
 //
 // The routes are built when the group is built - the registry is known then - so this is a function of the
@@ -61,6 +61,13 @@ export const BadRequestProblem = asProblem(CommandApiBadRequest);
 const ConflictProblem = asProblem(CommandConflict);
 const UnexpectedProblem = asProblem(CommandApiUnexpectedError);
 const IdempotencyMismatchProblem = asProblem(CommandIdempotencyMismatch);
+// With its `Retry-After` header. An endpoint cannot declare a second response for a status once one has headers; no domain error is a 503.
+const DatabaseLateProblem = asProblem(CommandDatabaseLate).pipe(
+  HttpApiSchema.encodeToWithHeaders(
+    { body: asProblem(CommandDatabaseLate), headers: { "retry-after": Schema.Int } },
+    { decode: ({ body }) => body, encode: (problem) => ({ body: problem, headers: { "retry-after": problem.retryAfterSeconds } }) }
+  )
+);
 
 export const executeEndpointName = <const N extends string>(commandType: N): `execute_${N}` => `execute_${commandType}`;
 
@@ -75,14 +82,14 @@ export type Presentable = KindedError | AppendTooLarge | Conflict | IdempotencyM
 // ---- the group's STATIC type (the loop in `makeCommandApiGroup` builds exactly this) ----
 //
 // Each contract becomes one endpoint, `execute_<name>`, whose payload is the contract's input Schema and whose failures are the framework's
-// three problems plus one problem per domain error the contract declared. A client derived from the API (`HttpApiClient.make`) is therefore
+// five problems plus one problem per domain error the contract declared. A client derived from the API (`HttpApiClient.make`) is therefore
 // typed per command: a misspelled payload field or an unknown command name does not compile, and the error channel names what that command
 // can answer with. This needs the contracts' NAMES to be literal, so pass the list as written (`[A, B]`), not annotated as
 // `ReadonlyArray<CommandContract>` (that forgets the names; the group is then typed by a `string` name, which is correct but no longer
 // per command).
 
 type ProblemsOf<Es> = Es extends ReadonlyArray<infer E> ? ProblemBody<E> : never;
-type CommandErrorSchemas<Es> = typeof BadRequestProblem | typeof ConflictProblem | typeof IdempotencyMismatchProblem | typeof UnexpectedProblem | ProblemsOf<Es>;
+type CommandErrorSchemas<Es> = typeof BadRequestProblem | typeof ConflictProblem | typeof IdempotencyMismatchProblem | typeof UnexpectedProblem | typeof DatabaseLateProblem | ProblemsOf<Es>;
 type CommandEndpoint<BasePath extends string, K extends AnyCommandContract> = HttpApiEndpoint.HttpApiEndpoint<
   `execute_${K["name"]}`,
   "POST",
@@ -116,7 +123,7 @@ const commandEndpoint = <const BasePath extends `/${string}`, const K extends An
   HttpApiEndpoint.post(executeEndpointName(contract.name), `${basePath}/${contract.name}` as const, {
     payload: contract.input,
     success: [CommandCreatedResponse, CommandIdempotentResponse],
-    error: [BadRequestProblem, ConflictProblem, IdempotencyMismatchProblem, UnexpectedProblem, ...contract.errors.map((e) => problemSchemaOf(e))]
+    error: [BadRequestProblem, ConflictProblem, IdempotencyMismatchProblem, UnexpectedProblem, DatabaseLateProblem, ...contract.errors.map((e) => problemSchemaOf(e))]
   });
 
 // Passing through a list of contracts that is only known at run time erases the endpoint of each one (its name becomes `execute_${string}`, its payload

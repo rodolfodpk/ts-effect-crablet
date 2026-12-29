@@ -126,6 +126,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "CommandDatabaseLate",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandDatabaseLateEncoded"
+                }
+              }
+            },
+            "headers": {
+              "retry-after": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$"
+                },
+                "required": true
+              }
+            }
           }
         },
         "requestBody": {
@@ -239,6 +258,25 @@
                 "schema": {
                   "$ref": "#/components/schemas/CommandApiUnexpectedErrorEncoded"
                 }
+              }
+            }
+          },
+          "503": {
+            "description": "CommandDatabaseLate",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandDatabaseLateEncoded"
+                }
+              }
+            },
+            "headers": {
+              "retry-after": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$"
+                },
+                "required": true
               }
             }
           }
@@ -362,6 +400,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "CommandDatabaseLate",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandDatabaseLateEncoded"
+                }
+              }
+            },
+            "headers": {
+              "retry-after": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$"
+                },
+                "required": true
+              }
+            }
           }
         },
         "requestBody": {
@@ -483,6 +540,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "CommandDatabaseLate",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandDatabaseLateEncoded"
+                }
+              }
+            },
+            "headers": {
+              "retry-after": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$"
+                },
+                "required": true
+              }
+            }
           }
         },
         "requestBody": {
@@ -599,6 +675,25 @@
                 "schema": {
                   "$ref": "#/components/schemas/CommandApiUnexpectedErrorEncoded"
                 }
+              }
+            }
+          },
+          "503": {
+            "description": "CommandDatabaseLate",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandDatabaseLateEncoded"
+                }
+              }
+            },
+            "headers": {
+              "retry-after": {
+                "schema": {
+                  "type": "string",
+                  "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$"
+                },
+                "required": true
               }
             }
           }
@@ -1470,6 +1565,48 @@
           "detail",
           "errorType",
           "fields"
+        ],
+        "additionalProperties": false
+      },
+      "CommandDatabaseLateEncoded": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:crablet:problem:command-api:database-late"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Service Unavailable"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              503
+            ]
+          },
+          "detail": {
+            "type": "string",
+            "enum": [
+              "The database took too long. The command was not applied: send it again."
+            ]
+          },
+          "retryAfterSeconds": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "retryAfterSeconds"
         ],
         "additionalProperties": false
       },

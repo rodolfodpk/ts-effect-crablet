@@ -33,7 +33,7 @@ export const answerOf = (status: number, body: unknown): Answer => {
   if (status === 201 && marker !== null) return { kind: "created", marker };
   if (status === 200) return { kind: "repeated", marker };
   // the server failed: a 500 can be a COMMIT whose answer it lost
-  if (status >= 500) return { kind: "unknown" };
+  if (status >= 500) return { kind: "unknown", why: `${status} ${JSON.stringify(body)}` };
   const why = refusals.get(field(body, "errorType"));
   if (why !== undefined) return { kind: "refused", why };
   if (field(body, "violationCode") === "IDEMPOTENCY_MISMATCH") return { kind: "mismatch" };
@@ -49,6 +49,7 @@ const commandOf = (request: Request): readonly [command: string, input: object] 
     case "withdraw": return ["withdraw", { withdrawalId: request.withdrawalId, walletId: request.walletId, amount: request.amount, description: "" }];
     case "transfer":
       return ["transfer_money", { transferId: request.transferId, fromWalletId: request.fromWalletId, toWalletId: request.toWalletId, amount: request.amount, description: "" }];
+    case "close": return ["close_wallet", { walletId: request.walletId }];
   }
 };
 
@@ -58,14 +59,14 @@ export const makeRecorder = (): Recorder => {
   const now = () => performance.now();
 
   const client: Recorder["client"] = (name, baseUrl, { timeoutMs = 10_000 } = {}) => {
-    // null when no answer came: a lost connection, or none within the time
-    const ask = async (path: string, init: RequestInit = {}): Promise<{ readonly status: number; readonly body: unknown } | null> => {
+    // a string when no answer came, and why: a lost connection, or none within the time
+    const ask = async (path: string, init: RequestInit = {}): Promise<{ readonly status: number; readonly body: unknown } | string> => {
       try {
         const response = await fetch(`${baseUrl()}${path}`, { ...init, signal: AbortSignal.timeout(timeoutMs) });
         const text = await response.text();
         return { status: response.status, body: text === "" ? null : JSON.parse(text) };
-      } catch {
-        return null;
+      } catch (error) {
+        return error instanceof Error ? `${error.message}${error.cause === undefined ? "" : `: ${String(error.cause)}`}` : String(error);
       }
     };
     return {
@@ -74,13 +75,14 @@ export const makeRecorder = (): Recorder => {
         const startedAt = now();
         const reply = await ask(`/api/commands/${command}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
         const endedAt = now();
-        const answer: Answer = reply === null ? { kind: "unknown" } : answerOf(reply.status, reply.body);
+        const answer: Answer = typeof reply === "string" ? { kind: "unknown", why: reply } : answerOf(reply.status, reply.body);
         operations.push({ client: name, request, startedAt, endedAt, answer });
         return answer;
       },
       read: async (walletId) => {
         const startedAt = now();
-        const reply = await ask(`/api/wallets/${walletId}`);
+        const answered = await ask(`/api/wallets/${walletId}`);
+        const reply = typeof answered === "string" ? null : answered;
         const endedAt = now();
         const balance = field(reply?.body, "balance");
         if (reply !== null && reply.status < 500 && reply.status !== 404 && typeof balance !== "number") {
@@ -111,12 +113,20 @@ export const readLog = async (db: Client): Promise<{ readonly log: ReadonlyArray
   };
 };
 
-// The balance view and its cursor. ONE statement, so one snapshot: two would let a batch commit between them.
-export const sampleBalances = async (db: Client): Promise<ViewSample | null> => {
+// A view of the wallets' balances, by its name and its table.
+export interface BalanceView {
+  readonly name: string;
+  readonly table: string;
+}
+export const walletBalances: BalanceView = { name: "wallet-balance-view", table: "wallet_balance_view" };
+
+// A balance view and its cursor. ONE statement, so one snapshot: two would let a batch commit between them.
+export const sampleBalances = async (db: Client, view: BalanceView = walletBalances): Promise<ViewSample | null> => {
   const { rows } = await db.query<{ transaction_id: string; position: string; balances: Record<string, number> | null }>(
     `SELECT last_transaction_id::text AS transaction_id, last_position::text AS position,
-            (SELECT json_object_agg(wallet_id, balance) FROM wallet_balance_view) AS balances
-       FROM crablet_view_progress WHERE view_name = 'wallet-balance-view'`
+            (SELECT json_object_agg(wallet_id, balance) FROM ${db.escapeIdentifier(view.table)}) AS balances
+       FROM crablet_view_progress WHERE view_name = $1`,
+    [view.name]
   );
   const row = rows[0];
   if (row === undefined) return null;

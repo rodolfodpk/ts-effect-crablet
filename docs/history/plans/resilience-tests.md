@@ -1,10 +1,10 @@
 # Resilience and consistency tests: guarantees, time bounds and scenarios
 
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
-L, I, P, C and H are written; the other 22 scenarios (D and K) are not. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+L, I, P, C, H, D and K are written: all 89 scenarios. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
 
-ADR-0060 (proposed, on the local branch `adr/query-timeouts`) puts a limit on every wait on the database. The maintainer decided that it does not go on
-without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
+[ADR-0060](../../adr/0060-every-wait-on-the-database-has-a-limit.md) (accepted 2026-12-25) puts a limit on every wait on the database. The maintainer decided
+that it would not go on without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
 It comes before the tests, so that a result cannot choose its own criterion.
 
 There are two questions, and a system can pass one and fail the other:
@@ -129,7 +129,7 @@ The server's `lock_timeout` and `statement_timeout`, and the pool's `acquireTime
 
 | | Part | Another session holds a lock | A slow statement | A full pool |
 |---|---|---|---|---|
-| L01–L03 | Command | `LockTimeoutError`, no event | `StatementTimeoutError`, no event | `ConnectionError`, no event |
+| L01–L03 | Command | `LockTimeoutError` after its retries, no event | `StatementTimeoutError`, no event | `ConnectionError`, no event |
 | L04–L06 | View | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
 | L07–L09 | Automation | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
 | L10–L12 | Deadline | Counted as a failure | Counted as a failure | Not counted; goes on by itself |
@@ -147,9 +147,9 @@ All twelve are written (2026-12-24): L01 to L03 in `wait-limits.test.ts` (comman
 
 The table and the list say what the code does without the prototype. The tests on this branch hold it to the prototype's answer: nothing is counted.
 
-### The prototype (branch `prototype/wait-limits`, 2026-12-24)
+### The prototype (2026-12-24)
 
-Not a decision: ADR-0060 is still proposed. "Today" in the tables above is the code without it. What it adds:
+Built before ADR-0060 was accepted, to test it. "Today" in the tables above is the code without it. What it adds:
 
 - **A wait that can be left** (`@crablet/eventstore/WaitLimit`). An interrupted wait has 2 s to end by itself; after that the caller goes on, and the transaction
   ends in the background. The command executor uses it, so a caller's `Effect.timeout` returns.
@@ -169,8 +169,8 @@ What it does not solve:
   runs, the connection takes a place in the pool until the operating system gives it up; and a program that ends with no signal, and does not call
   `process.exit`, stays until then too.
 - **It needs `idle_in_transaction_session_timeout` on the server.** Run once with it off, most scenarios did not recover: the transaction left open
-  holds back delivery on the whole server, the controls' included. So an application no longer starts with it off (branch
-  `feat/refuse-without-idle-timeout`, `required-setting.test.ts`); until then the framework only warned.
+  holds back delivery on the whole server, the controls' included. So an application no longer starts with it off
+  (`required-setting.test.ts`); until then the framework only warned.
 - **A command that is always too slow** for `statement_timeout` is tried for ever, and only the lag shows it.
 - **A database that is slow with no server limits** still reaches the handler's own timeout, which counts.
 
@@ -188,7 +188,7 @@ Two operating-system processes run the same module against one database, under l
 | P07, P08 | `SIGSTOP` for longer than the lease, then `SIGCONT` | The other leads; the old one comes back as a follower and changes nothing |
 
 All eight are written (2026-12-24), in `process-signals.test.ts` of `@crablet/app`: an application on `Crablet.layer` under `NodeRuntime.runMain`, with a lease of
-2 s. Measured ten times each with the prototype (with the limit on closing the pool, branch `prototype/bounded-pool-close`), and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
+2 s. Measured ten times each with the prototype (with the limit on closing the pool), and once without it. Consistency held in all, and in P07 and P08 the old leader changed nothing when it woke.
 
 | | With the prototype | Without it |
 |---|---|---|
@@ -204,8 +204,8 @@ gives by default (Kubernetes).
 
 ### D. Postgres itself goes away (6)
 
-The whole wallet runs under load, in two instances. At the end its data is checked against the log, with the checks the kind lab uses
-(`tools/chaos-ui/server/checks.ts`).
+The whole wallet runs under load, as two processes with every role. At the end its data is checked against the log, with the checks the kind lab uses
+(`tools/chaos-ui/server/checks.ts`), and what each client asked and was answered with the checker of the consistency rules.
 
 | | What happens | Connection |
 |---|---|---|
@@ -213,7 +213,23 @@ The whole wallet runs under load, in two instances. At the end its data is check
 | D03, D04 | A crash and its recovery (`pg_ctl stop -m immediate`, then start) | direct, PgBouncer |
 | D05, D06 | Down for 60 s, then back | direct, PgBouncer |
 
-Today: – for all six.
+All six are written (2026-12-24), in `postgres-goes-away.test.ts` of the wallet, on a durable database, with the prototype and its default limits. Behind
+PgBouncer the leader locks and `LISTEN` have a direct connection, as the guide says. Six runs of each, none failed. **Both processes worked again by themselves in all,**
+and consistency held: every write that was confirmed is there, and every request with no answer, repeated under its key, is there once. No processor was left with an
+error counted, a minute without a database included.
+
+| After Postgres accepted connections again | A command is done | A strict read is answered, and every module has a leader |
+|---|---|---|
+| D01, D03, D05, direct | 0.04 to 0.4 s | 0.3 to 1.0 s |
+| D02, D04, D06, through PgBouncer | **14.7 to 15.1 s** | 14.9 to 15.6 s |
+| D02 with PgBouncer's `server_login_retry` at 1 s (three runs) | 0.8 to 1.0 s | 1.0 to 1.1 s |
+
+- **The 15 s are PgBouncer's.** After a login to the server fails it does not try again for `server_login_retry`, 15 s by default, and refuses its clients
+  meanwhile. So a restart of half a second costs 15. The operator's guide now says so.
+- **While the database is away a command is answered quickly, with a `500`:** within 0.4 s with a direct connection. Through PgBouncer up to four requests a run got no
+  answer in the 10 s the client waited. A `500` does not tell a client that it may ask again: and should not: a lost connection may have been a `COMMIT`. ADR-0060's decision 6 (a `503`) is for a lock or statement timeout only.
+- **What this does not show:** a host that vanishes without closing its connections (that is group S and the cuts of P), or a power loss. Docker's port
+  stays open while Postgres is down, so a connection is accepted and then closed, where a real host would refuse it.
 
 ### C. Settings and exhaustion (4)
 
@@ -235,7 +251,7 @@ network giving the connections up. Stopping the process ends it too, in 5 s, and
 The default pool has 10 places, so it takes about nine such connections within those minutes. That is likely where something in the network forgets idle
 connections: each one then goes silent at its next `BEGIN`.
 
-**Closed** (branch `feat/guarded-socket`, 2026-12-24): `Crablet.layer` gives the driver a socket that ends itself when something was sent and nothing came back for
+**Closed** (2026-12-24): `Crablet.layer` gives the driver a socket that ends itself when something was sent and nothing came back for
 `answerTimeoutMs`, 60 s by default. In the clear and over TLS (`answering-socket.test.ts`). The tests above run with it `"off"`; with it at 2 s, ten times each:
 
 | | Result |
@@ -281,9 +297,58 @@ entities so that they collide, and checks every rule above on the whole history.
 | K15 | A chain: a command, an automation's command, a view | `SIGKILL` between the steps | Each effect once, cause before effect |
 | K16 | K01, K05, K08 and K12 on code broken on purpose: no writer locks, a cursor of position only, no idempotency check, a view whose cursor commits apart, a read that does not wait | – | The checker finds **every** break |
 
-Today: – for all sixteen. The rules hold in the tests that exist, without the faults or without random histories.
-
 K16 decides whether the others mean anything: a checker that finds no break in broken code proves nothing about code that is right.
+
+All sixteen are written (2026-12-24), with the prototype: those with no fault in `random-histories.test.ts` of the wallet, the others in
+`random-histories-faults.test.ts`. Requests are
+random (opening, deposit, withdrawal, transfer, closing, repeats, and one key for two requests), from 8 or 12 clients at once over 3 or 6 wallets.
+**No rule was broken in any of the 422 runs:**
+
+| | Runs | Requests | What happened in them |
+|---|---|---|---|
+| K01 | 50 | 23,393 | No fault; every request was answered |
+| K02 | 30 | 14,137 | No fault, two processes |
+| K03 | 74 | 34,301 | 3,272 deadlocks; 10,867 requests got no answer, mostly at `lock_timeout`, and were sent again |
+| K04 | 10 | 5,021 | A session was ended every 0.1 s or so, for some 5 s in each run |
+| K05 | 15 | 12,094 | 180 connections went silent; 374 requests got no answer |
+| K06 | 18 | 31,256 | 90 processes were killed; 339 requests got no answer |
+| K07 | 18 | 12,426 | 54 crashes of Postgres; 5,120 requests got no answer |
+| K08 | 50 | 23,657 | The view was looked at 63,424 times, each with its own cursor |
+| K09 | 10 | 3,167 | The same, 14,738 times; 40 connections went silent at a batch's `COMMIT`, and 20 leaders were killed |
+| K10 | 44 | 14,071 | A second view started from zero while commands ran, and ended equal to the first |
+| K11 | 44 | 20,632, and 4,282 reads | No fault; read through the other process |
+| K12 | 15 | 5,233, and 1,053 reads | The leader of the views was killed 45 times |
+| K13 | 10 | 3,825, and 786 reads | The same, 30 times, with the reads through both processes in turn |
+| K14 | 17 | 11,095 | 102 leaders of the automation and the outbox were killed, with transactions left open for 0.4 s all the time |
+| K15 | 17 | 19,539 | 102 processes were killed, 68 of them between two steps of the chain |
+
+What no failure in *n* runs rules out, with 95 % confidence, is a rate above about 3/*n*: 4 % for K03, 6 to 10 % for those with 30 to 50 runs, and only 16 to 26 % for those
+with 10 to 18.
+
+**K16: the same scenarios find every break, ten times out of ten, each in the first run:**
+
+| What is broken | In | The rule that says so | Violations in a run, at least |
+|---|---|---|---|
+| The writers do not lock | K01 | Serial decisions | 146 |
+| A request's key is not looked up | K05 | Idempotency | 77 |
+| Postgres confirms a commit before it is on disk | K07 | Answers match the log | 17 |
+| A view's cursor is a position alone | K08 | A view is a prefix | 287 |
+| A view's cursor commits apart from its batch | K08 | A view is a prefix | 399 |
+| A strict read does not wait | K12 | Reads are not stale | 206 |
+| The outbox's cursor is a position alone | K14 | Delivery order | 37 |
+| The automation does not recognise a repeat | K15 | Idempotency (two welcomes) | 1 |
+
+The third is not the framework's: with `synchronous_commit=off` a crash loses writes that a client was told were done, as [left out](#left-out-and-why) says. The
+other scenarios have no break of their own, so they rest on the ones above: they use the same checker and the same clients.
+
+- **K16 found a scenario that was too weak.** The first K08 did not notice the cursor of position alone in five runs: every command committed at once, so
+  no event ever appeared behind one that was there. Now one command in five takes up to 0.1 s to commit, in the right code and in the broken one.
+- **K12 never saw a `503`.** The other process took over while each read still waited (5 s by default), so all were answered, and right. That a read gives up
+  with a `503` and not with an old balance is shown by the tests of `views-http`, not here.
+- The checker learned the closing of a wallet, which no run had before.
+- **One `500` is not explained.** In one run of K03 besides the 74, on a busy machine, the opening of a wallet was answered `500` before the first fault, with
+  `lock_timeout` at 0.3 s. It did not come back in 70 more runs, nor in 708 openings made to look for it. Nothing was lost or done twice. A run now keeps why each
+  request got no answer.
 
 ### I. Idempotency (10)
 
@@ -346,11 +411,13 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
 | A runner that starts a Node process, waits until it is ready, and signals it | `@crablet/test-support/TestProcess` | Knows no module; each package brings its own small program |
 | A durable test database that can restart in place | `@crablet/test-support/DurableTestDb` | The usual one runs with `fsync=off`, `synchronous_commit=off` and its data in memory, so a crash could lose confirmed writes by itself |
 | A recorder of what each client asked and was answered, and a checker of the rules | the wallet's tests, `test/support/consistency/` | It needs a domain with rules to break, so it does not belong in a package below. The checker is a pure function, with unit tests of its own |
+| Random clients over few wallets (`randomRun.ts`), and the framework broken on purpose (`breaks.ts`) | the same folder | A break changes a database function, or the database client under one module, and fails when what it changes is gone |
 
 ## Repetition and where it runs
 
-- **S, L, C, H, I, and a short K01, K08 and K11** run in the integration suite, if they stay reliable there.
-- **P, D, the rest of K, and the repetitions** run with a command of their own, by hand or on a schedule.
+- **S, L, C, H, I, and a short K** run in the integration suite, if they stay reliable there.
+- **P and D** run there too. D is one file that takes two and a half minutes, beside the others.
+- **The repetitions of K** are run by hand: `ROUNDS=50 node --test --test-name-pattern='K01: ' …/random-histories.test.ts`.
 - **100 runs** of the fast races and **20** of the slow scenarios. With no failure, 100 runs rule out a failure rate above about 3 %, and 20 runs one above
   about 14 % (95 % confidence). Neither shows that a failure is impossible.
 
@@ -375,8 +442,8 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 
 1. This page, reviewed. **Done.**
 2. The tools, each with its own tests. **Done.**
-3. The scenarios against the code as it is. **Groups S, L, I, P, C and H done.**
-4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C and H.**
+3. The scenarios against the code as it is. **Done, all 89.**
+4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C, H, D and K.**
 5. The repetitions.
 6. A report. The maintainer then accepts, changes or drops ADR-0060.
 

@@ -57,6 +57,11 @@ export type FieldsAreExact = Expect<
   Equal<Extract<DomainProblems<BookError>, { readonly errorType: "SeatTaken" }>["fields"], { readonly seatId: string; readonly row: number }>
 >;
 
+// a late database is told apart from any other failure, and says when to come back
+type Late = Extract<BookError, { readonly status: 503 }>;
+export type LateIsTyped = Expect<Equal<Late["type"], "urn:crablet:problem:command-api:database-late">>;
+export type LateSaysWhen = Expect<Equal<Late["retryAfterSeconds"], number>>;
+
 // ---- the server's side ----
 const Book = defineCommand({
   ...BookContract,

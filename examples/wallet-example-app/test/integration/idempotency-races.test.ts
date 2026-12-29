@@ -59,14 +59,6 @@ const opened = async (initialBalance: number): Promise<string> => {
   assert.equal((await send({ kind: "open", walletId, owner: "Ana", initialBalance })).kind, "created");
   return walletId;
 };
-const close = async (walletId: string, client: number): Promise<number> => {
-  const response = await fetch(`${processes[client % 2]?.baseUrl}/api/commands/close_wallet`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ walletId })
-  });
-  await response.body?.cancel();
-  return response.status;
-};
-
 describe("idempotency, two processes, no faults (I01 to I04)", () => {
   // The balance covers each debit once: a copy that decides on what the first one left finds too little.
   for (const kind of ["withdraw", "transfer", "deposit"] as const) {
@@ -93,8 +85,7 @@ describe("idempotency, two processes, no faults (I01 to I04)", () => {
       const answers = await together(() => ({ kind: "open", walletId, owner: "Ana", initialBalance: 100 }));
       assert.deepEqual(kinds(answers), oneDone);
       raced += underWay(answers);
-      const closings = await Promise.all(clients.map((_, n) => close(walletId, n)));
-      assert.deepEqual([...closings].sort(), [...Array.from({ length: COPIES - 1 }, () => 200), 201]);
+      assert.deepEqual(kinds(await together(() => ({ kind: "close", walletId }))), oneDone);
     }
     assert.ok(raced >= ROUNDS, `only ${raced} copies were sent while the first was under way`);
   });
@@ -146,15 +137,13 @@ describe("idempotency, two processes, no faults (I01 to I04)", () => {
     // a new request like it is refused: the repeat is not let through because the state allows it
     assert.deepEqual(await send({ kind: "withdraw", withdrawalId: id(), walletId, amount: 60 }), { kind: "refused", why: "insufficient_funds" });
     await repeatAll();
-    assert.equal(await close(walletId, 0), 201);
+    assert.equal((await send({ kind: "close", walletId })).kind, "created");
     assert.deepEqual(await send({ kind: "deposit", depositId: id(), walletId, amount: 20 }), { kind: "refused", why: "wallet_not_found" });
     await repeatAll();
   });
 
   it("the whole run breaks no consistency rule", async () => {
-    // Closings are not in the record, and a refusal for a closed wallet looks wrong without them; I04 has checked its own.
-    const operations = recorder.operations.filter((o) => !(o.answer.kind === "refused" && o.answer.why === "wallet_not_found"));
-    assert.ok(operations.length > ROUNDS * COPIES * 4);
-    assertRun({ operations, reads: [], ...(await readLog(sql)), samples: [], deliveries: [], settled: false });
+    assert.ok(recorder.operations.length > ROUNDS * COPIES * 4);
+    assertRun({ operations: recorder.operations, reads: [], ...(await readLog(sql)), samples: [], deliveries: [], settled: false });
   });
 });

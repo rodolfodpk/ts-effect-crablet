@@ -212,7 +212,7 @@ export const defineCommand = <
   readonly idempotentBy?: IdempotentBy<IB, I["Type"]>;
   // `context.now` is the instant of this attempt, from the clock (the one a model with a period decided its period at): stamp events with it (`subscribedAt: now`, with an `Instant` field) instead of `new Date()`, so a timestamp and a period agree, also under a test clock.
   readonly decide: (state: S, input: I["Type"], context: DecideContext<R>) => D & Declared<ErrorOf<D>, Es>;
-  // Conflict retries (default 3; 0 turns retrying off).
+  // How often a `Conflict` or a lock timeout re-runs the command (default 3; 0 turns retrying off).
   readonly retries?: number;
 } & ByModelRule<IB>): Command<I["Type"], ErrorOf<D> | RE, I, Es> => {
   type In = I["Type"];

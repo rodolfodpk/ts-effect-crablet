@@ -1,6 +1,6 @@
 import { Cause, Duration, Effect, Exit, Fiber, Metric, PubSub, Queue, Ref, Result, type Scope, Stream } from "effect";
-import { isSqlError, type SqlError } from "effect/sql/SqlError";
-import { waitAtMost, type DatabaseWaitTimedOut } from "@crablet/eventstore/WaitLimit";
+import type { SqlError } from "effect/sql/SqlError";
+import { isDatabaseLate, waitAtMost, type DatabaseWaitTimedOut } from "@crablet/eventstore/WaitLimit";
 import type { LeaderHandle } from "@crablet/eventstore/Leader";
 import type { WakeupBatch } from "@crablet/eventstore/Listen";
 import { shouldWake, type SubscriberFilter } from "@crablet/eventstore/NotifyPayload";
@@ -36,11 +36,6 @@ class HandlerFailed {
 class CursorSuperseded {
   readonly _tag = "CursorSuperseded";
 }
-
-// A lock or a statement that the server's limits ended (`lock_timeout`, `statement_timeout`): the database is late, and the handler did nothing wrong, so it
-// does not count toward `maxErrors` (ADR-0060). The batch is tried again for as long as it takes.
-const isDatabaseLate = (error: unknown): boolean =>
-  isSqlError(error) && (error.reason._tag === "LockTimeoutError" || error.reason._tag === "StatementTimeoutError");
 
 const isLeadershipLost = (cause: Cause.Cause<unknown>): boolean => {
   const found = Cause.findError(cause);

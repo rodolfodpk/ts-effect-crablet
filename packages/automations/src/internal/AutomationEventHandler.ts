@@ -7,7 +7,7 @@ import type { EventHandler } from "@crablet/event-poller/EventHandler";
 import type { Command } from "@crablet/commands/Command";
 import type { IdempotencyMismatch } from "@crablet/commands/Errors";
 import * as AutomationMetrics from "@crablet/metrics-otel/AutomationMetrics";
-import { leavable } from "@crablet/eventstore/WaitLimit";
+import { knowingItsLimit, leavable } from "@crablet/eventstore/WaitLimit";
 import type { AutomationHandler } from "../AutomationHandler.ts";
 import { defaultAutomationEventTimeoutMs } from "../AutomationsConfig.ts";
 
@@ -67,6 +67,7 @@ export const makeAutomationEventHandler = <R = never>(
               if (decision._tag === "ExecuteCommand") yield* withEventContext(event, executeDecision(automation.command, decision.input));
             }
           }).pipe(
+            (event) => knowingItsLimit(eventTimeoutMs, event),
             leavable,
             Effect.timeoutOrElse({
               duration: Duration.millis(eventTimeoutMs),

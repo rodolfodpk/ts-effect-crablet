@@ -1,7 +1,7 @@
-import { Context, Effect, Layer, Metric, Schedule } from "effect";
+import { Clock, Context, Effect, Layer, Metric, Schedule } from "effect";
 import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
-import { leavable } from "@crablet/eventstore/WaitLimit";
+import { isLockTimeout, leavable, waitEndsAt } from "@crablet/eventstore/WaitLimit";
 import { EventStore } from "@crablet/eventstore";
 import { CommandAuditStore } from "./CommandAuditStore.ts";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
@@ -33,9 +33,9 @@ export interface CommandExecutorService {
   //
   // Both re-run the whole command - a fresh transaction and a fresh load - up to `command.retries`
   // times when the append is refused with `Conflict` (a peer changed something in the boundary since
-  // this run loaded it); `decide` is pure and the transaction rolled back, so retrying is safe. Only a
-  // `Conflict` is retried, and the last one is reported if the retries run out. A repeat that
-  // `idempotentBy` finds is an idempotent success.
+  // this run loaded it), or when the server's `lock_timeout` ended its wait for a lock; `decide` is pure and
+  // the transaction rolled back, so retrying is safe. Nothing else is retried, and the last failure is
+  // reported as it is if the retries run out. A repeat that `idempotentBy` finds is an idempotent success.
   readonly run: <In, Err, I extends InputSchema>(
     command: Command<In, Err, I>,
     input: RawInput<I>
@@ -118,22 +118,39 @@ interface Repeat {
   readonly reason: "DUPLICATE_OPERATION" | "ALREADY_DONE_FOR_TRIGGER";
 }
 
-// Re-run `attempt` after a `Conflict`, up to `retries` more times (`onRetry` runs before each re-run).
+// Two waits for a lock are not equally long: the next attempt is taken to need a quarter more than the last.
+const NEXT_ATTEMPT = 1.25;
+
+// Re-run `attempt` after a `Conflict` or a lock timeout (ADR-0060), up to `retries` more times in all (`onRetry` runs before each re-run, with what failed).
 // Each re-run is a fresh attempt: the caller makes `attempt` a whole new transaction with a fresh load.
-// The last `Conflict` is reported if the retries run out; any other failure is not retried.
-export const withConflictRetry = <A, E, R>(
+// The last failure is reported as it is if the retries run out; any other failure is not retried: a statement timeout (one more would add load to a database that is
+// already slow) and a lost connection (its COMMIT may have been applied) among them.
+//
+// After a lock timeout there must also be time for another attempt, when the caller said how long it waits (`knowingItsLimit`: an automation's event, a deadline).
+// Otherwise the caller's timeout would end it, and that counts as the handler's fault, where the lock timeout does not.
+export const withRetries = <A, E, R>(
   retries: number,
   attempt: Effect.Effect<A, E, R>,
-  onRetry: Effect.Effect<void> = Effect.void
+  onRetry: (failure: E) => Effect.Effect<void> = () => Effect.void
 ): Effect.Effect<A, E, R> =>
-  Effect.retry(
-    attempt,
-    // at most `retries` more runs; only while the failure is a Conflict; `onRetry` runs once before each re-run (and never after the last failure)
-    Schedule.recurs(retries).pipe(
-      Schedule.while(({ input }) => input instanceof Conflict),
-      Schedule.tap(() => onRetry)
-    )
-  );
+  Effect.suspend(() => {
+    let startedAt = 0;
+    const timed = Effect.andThen(Effect.map(Clock.currentTimeMillis, (now) => { startedAt = now; }), attempt);
+    const isTimeLeft = Effect.gen(function* () {
+      const endsAt = yield* waitEndsAt;
+      const now = yield* Clock.currentTimeMillis;
+      return endsAt === null || now + (now - startedAt) * NEXT_ATTEMPT < endsAt;
+    });
+    return Effect.retry(
+      timed,
+      // at most `retries` more runs; `onRetry` runs once before each re-run (and never after the last failure)
+      Schedule.recurs(retries).pipe(
+        Schedule.setInputType<E>(),
+        Schedule.while(({ input }) => (input instanceof Conflict ? Effect.succeed(true) : isLockTimeout(input) ? isTimeLeft : Effect.succeed(false))),
+        Schedule.tap(({ input }) => onRetry(input))
+      )
+    );
+  });
 
 // A command makes one append, whose writer locks (ADR-0003) are taken in sorted order, so two commands cannot deadlock each other. An
 // application transaction that appends several times in its own order can still deadlock with a command; Postgres aborts one of them
@@ -216,14 +233,18 @@ export const CommandExecutorLive = Layer.effect(
         [["command_type", definition.name]]
       );
 
-    // Execute, re-running after a Conflict while retries remain (each attempt is its own transaction).
+    // Execute, re-running after a Conflict or a lock timeout while retries remain (each attempt is its own transaction).
     const runDecoded = <In, Err>(command: Command<In, Err>, input: In) =>
       // The `crablet.command` span and the outcome metrics (CommandOutcome.ts, ADR-0056): one execution, its retries inside it.
       reportExecution(command, (countAttempt) =>
-        withConflictRetry(
+        withRetries(
           command.retries,
           countAttempt(execute(command, input, command.handler)),
-          Metric.update(Metric.withAttributes(CommandMetrics.conflictRetries, { command_type: command.name }), 1)
+          (failure) =>
+            Metric.update(
+              Metric.withAttributes(isLockTimeout(failure) ? CommandMetrics.lockTimeoutRetries : CommandMetrics.conflictRetries, { command_type: command.name }),
+              1
+            )
         )
       ).pipe(Effect.annotateLogs({ command: command.name }));
 

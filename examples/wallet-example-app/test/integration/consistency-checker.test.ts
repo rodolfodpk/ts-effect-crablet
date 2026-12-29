@@ -13,6 +13,7 @@ import { assertRun } from "../support/consistency/assertRun.ts";
 import { checkRun } from "../support/consistency/checkRun.ts";
 import { type Place, type Request, type Run, type ViewSample } from "../support/consistency/History.ts";
 import { makeRecorder, readLog, sampleBalances } from "../support/consistency/recordRun.ts";
+import { randomFrom } from "../support/consistency/randomRun.ts";
 import { startWalletAppForTest, type CoreServices, type RunningWalletApp } from "../support/startWalletAppForTest.ts";
 
 const SEED = Number(process.env["SEED"] ?? Math.floor(Math.random() * 1_000_000));
@@ -45,13 +46,6 @@ after(async () => {
   await db.stop();
 });
 
-// mulberry32: small, and the same numbers for the same seed
-const randomFrom = (seed: number) => () => {
-  seed = (seed + 0x6d2b79f5) | 0;
-  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-  return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
-};
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const makeRun = async (): Promise<Run> => {

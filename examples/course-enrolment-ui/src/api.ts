@@ -139,7 +139,8 @@ export const Problem = Schema.Union([
   Schema.TaggedStruct("StudentAtLimit", { studentId: Schema.String, limit: Schema.Int }),
   Schema.TaggedStruct("CourseAlreadyDefined", { courseId: Schema.String, capacity: Schema.Int }),
   Schema.TaggedStruct("CourseWasCancelled", { courseId: Schema.String }),
-  // The framework's own refusals: a 400 (the input did not parse) and a 409 (the decision was made on state that changed, and the retries ran out).
+  // The framework's own refusals: a 400 (the input did not parse) and a 409 (the decision was made on state that changed, and the retries ran out), or a 503
+  // (the database is late; nothing was done).
   Schema.TaggedStruct("Rejected", { title: Schema.String, detail: Schema.String }),
   // The derived client checks a request against the API's own Schema BEFORE sending it, and checks the answer against the
   // response Schema; either failure is a SchemaError whose message names the field (`at ["capacity"]`). (The server's own 400
@@ -154,7 +155,7 @@ export const Problem = Schema.Union([
 export type Problem = typeof Problem.Type
 
 // Everything a call above can fail with. These are the TYPES the derived client reports, not guesses: a domain error's problem
-// body (told apart by `errorType`, with exactly the `fields` that error declares), the framework's 400/409/500 problems, the
+// body (told apart by `errorType`, with exactly the `fields` that error declares), the framework's 400/409/500/503 problems, the
 // transport's error and a SchemaError.
 export type CallError =
   | Effect.Error<ReturnType<typeof defineCourseCall>>

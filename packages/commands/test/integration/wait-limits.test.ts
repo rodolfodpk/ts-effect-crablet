@@ -4,11 +4,12 @@
 // The server's two are set on the role, as an operator would, so the clients are given nothing: they only connect after it.
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { Deferred, Effect, Fiber, Redacted } from "effect";
+import { Deferred, Effect, Fiber, Metric, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Schema from "effect/Schema";
 import { startTestDb, type TestDb } from "@crablet/test-support";
 import { EventStore } from "@crablet/eventstore";
+import * as CommandMetrics from "@crablet/metrics-otel/CommandMetrics";
 import * as LogPosition from "@crablet/eventstore/LogPosition";
 import * as Crablet from "../support/CommandsLayer.ts";
 import { runWith } from "@crablet/test-support/RunWith";
@@ -47,7 +48,9 @@ after(async () => {
 });
 
 const Touched = defineEvent("WL_Touched", { schema: Schema.Struct({ id: Schema.String }), tags: (d) => ({ account_id: d.id }) });
-const touch = defineCommand({ name: "wl_touch", input: Schema.Struct({ id: Schema.String }), decide: (_, c) => emit(Touched({ id: c.id })) });
+const RETRIES = 1;
+const touch = defineCommand({ name: "wl_touch", input: Schema.Struct({ id: Schema.String }), retries: RETRIES, decide: (_, c) => emit(Touched({ id: c.id })) });
+const lockRetries = Effect.map(Metric.value(Metric.withAttributes(CommandMetrics.lockTimeoutRetries, { command_type: touch.name })), (m) => m.count);
 
 const touchedCount = (id: string) =>
   Effect.map(
@@ -71,7 +74,7 @@ const kindOf = (error: unknown): string => {
 };
 
 describe("what a command waits for has a limit", () => {
-  it("L01: another writer's lock: LockTimeoutError, no event, and the command works once the lock is free", { timeout: 30_000 }, async () => {
+  it("L01: another writer's lock: tried again, then LockTimeoutError, no event, and the command works once the lock is free", { timeout: 30_000 }, async () => {
     const id = crypto.randomUUID();
     const r = await run(
       Effect.gen(function* () {
@@ -93,18 +96,48 @@ describe("what a command waits for has a limit", () => {
           )
         );
         yield* Deferred.await(held);
+        const before = yield* lockRetries;
         const failure = yield* failureOf(executor.run(touch, { id }));
+        const retried = (yield* lockRetries) - before;
         yield* Deferred.succeed(letGo, undefined);
         yield* Fiber.join(holder);
         const afterFailure = yield* touchedCount(id);
         yield* executor.run(touch, { id });
-        return { failure, afterFailure, afterRepeat: yield* touchedCount(id) };
+        return { failure, retried, afterFailure, afterRepeat: yield* touchedCount(id) };
       })
     );
-    assert.equal(r.failure.kind, "LockTimeoutError");
-    assert.ok(r.failure.ms >= LOCK_TIMEOUT_MS - 50, `it waited for the lock: ${r.failure.ms} ms`);
+    assert.equal(r.failure.kind, "LockTimeoutError", "not a Conflict: nothing was stale");
+    assert.equal(r.retried, RETRIES);
+    assert.ok(r.failure.ms >= (LOCK_TIMEOUT_MS - 50) * (RETRIES + 1), `it waited for the lock each time: ${r.failure.ms} ms`);
     assert.equal(r.afterFailure, 1, "only the holder's event: the command that timed out left none");
     assert.equal(r.afterRepeat, 2, "the repeat appended once");
+  });
+
+  it("a lock that is let go after the first wait ran out: the command is done, once, and its caller sees no error", { timeout: 30_000 }, async () => {
+    const id = crypto.randomUUID();
+    const r = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* EventStore;
+        const executor = yield* CommandExecutor;
+        const held = yield* Deferred.make<void>();
+        const before = yield* lockRetries;
+        // held until the command was tried again, not for a time: a busy machine changes nothing
+        const triedAgain = Effect.gen(function* () {
+          while ((yield* lockRetries) === before) yield* Effect.sleep("20 millis");
+        });
+        const holder = yield* Effect.forkChild(
+          store.withWakeups(sql.withTransaction(Effect.andThen(store.append([Touched({ id })]), Effect.andThen(Deferred.succeed(held, undefined), triedAgain))))
+        );
+        yield* Deferred.await(held);
+        const result = yield* executor.run(touch, { id });
+        yield* Fiber.join(holder);
+        return { result, retried: (yield* lockRetries) - before, count: yield* touchedCount(id) };
+      })
+    );
+    assert.equal(r.result.wasIdempotent, false);
+    assert.equal(r.retried, 1);
+    assert.equal(r.count, 2, "the holder's event and the command's, once each");
   });
 
   it("L02: a statement that runs too long: StatementTimeoutError, no event, and the client works on", { timeout: 30_000 }, async () => {

@@ -3,7 +3,7 @@ import type { StoredEvent } from "@crablet/eventstore";
 import type { AppendEvent } from "@crablet/eventstore/AppendEvent";
 import * as CorrelationContext from "@crablet/eventstore/CorrelationContext";
 import { makeInMemoryEventStore } from "@crablet/eventstore/testing/InMemoryEventStore";
-import { runHandler, withConflictRetry } from "@crablet/commands";
+import { runHandler, withRetries } from "@crablet/commands";
 import type { Command } from "@crablet/commands/Command";
 import { IdempotencyMismatch } from "@crablet/commands/Errors";
 import type { AutomationHandler } from "../AutomationHandler.ts";
@@ -53,7 +53,7 @@ export const inMemoryBackend = (): IdempotencyBackend => {
       return store.log.slice(from);
     },
     execute: async (command, input, causation) => {
-      const program = withConflictRetry(command.retries, store.transaction(runHandler(command.handler, input))).pipe(
+      const program = withRetries(command.retries, store.transaction(runHandler(command.handler, input))).pipe(
         CorrelationContext.withCausationId(causation),
         Effect.provide(store.layer)
       );

@@ -267,7 +267,7 @@ describe("commands-http integration (real Postgres)", () => {
         // the four declared domain errors of `refuse`, each at the status of its kind
         assert.deepStrictEqual(
           Object.keys(spec.paths["/api/commands/refuse"].post.responses).sort(),
-          ["200", "201", "400", "403", "404", "409", "422", "500"]
+          ["200", "201", "400", "403", "404", "409", "422", "500", "503"]
         );
       });
     });
