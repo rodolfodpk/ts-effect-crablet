@@ -2,7 +2,8 @@
 
 ## Status
 
-**Accepted** (2026-12-25; proposed 2026-12-23, revised 2026-12-24 with what the tests measured). All nine decisions are built.
+**Accepted** (2026-12-25; proposed 2026-12-23, revised 2026-12-24 with what the tests measured). All nine decisions are built, and merged on 2026-12-28.
+Below, "today" is the code before this record, and "the prototype" is what became the implementation.
 
 The maintainer approved some choices one by one on 2026-12-23 and 2026-12-24, as marked, and the rest with this record.
 
@@ -125,7 +126,7 @@ as unknown.
 - **No statement may take longer than `answerTimeoutMs`.** One that does is cut off though the server is well, a command's wait for a lock included. That is a limit on
   a statement, not on a command: a command has several statements, and retries.
 - **On a silent connection, a command whose caller has no timeout waits for `answerTimeoutMs`**, an HTTP request included, and then fails with a `ConnectionError`.
-- **An upgrade can fail what used to pass.** A view batch or an automation event that takes more than 30 s now fails. The upgrade note says so, and how to
+- **An upgrade can fail what used to pass.** A view batch or an automation event that takes more than 30 s now fails. The [upgrade notes](../guides/operate/upgrade-notes.md) say so, and how to
   raise the limit or lower `batchSize`.
 - **A handler that is slow for long can still stop its processor.** Ten of its own timeouts in a row, a little over 5 minutes with the defaults, mark it
   `FAILED`, and an operator resumes it. A slow database with no `statement_timeout` ends here too: the engine cannot tell the two apart.

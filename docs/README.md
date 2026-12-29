@@ -60,6 +60,7 @@ This is the one full map of the documents. Each folder holds one kind of documen
 | Decide the settings for a first deployment | [Configure it](./guides/operate/configure.md) |
 | Know what happens when something breaks | [Failure modes](./guides/operate/failure-modes.md) |
 | Answer an alert | [Runbooks](./guides/operate/runbooks.md) |
+| Upgrade without a surprise | [Upgrade notes](./guides/operate/upgrade-notes.md) |
 | See what it is doing and what it costs | [Monitor it](./guides/operate/monitor-it.md) |
 | Watch it on a Grafana dashboard, with alerts | [See it on a dashboard](./guides/operate/dashboard.md) |
 | Run it on a local Kubernetes cluster and break it on purpose | [Run the kind lab](./guides/operate/run-the-kind-lab.md) |
@@ -69,7 +70,7 @@ This is the one full map of the documents. Each folder holds one kind of documen
 | Page | What is in it |
 |---|---|
 | [Guarantees and evidence](./evidence.md) | Each guarantee, the test that checks it, the numbers measured and the known limits. |
-| [Reliability and scale report](./history/plans/reliability-and-scale-diagnostic.md), [the kind lab](./history/plans/kind-lab.md) | The full records behind the numbers. |
+| [Reliability and scale report](./history/plans/reliability-and-scale-diagnostic.md), [the kind lab](./history/plans/kind-lab.md), [the resilience tests](./history/plans/resilience-tests.md) | The full records behind the numbers. |
 
 ## Reference: look things up
 

@@ -80,7 +80,11 @@ Recommended on the application's role: **`lock_timeout`** and **`statement_timeo
 default), so a deadlock is still reported as one, and well below an automation's `eventTimeoutMs` and a deadline's `fireTimeoutMs` (30 s by default); 5 s for the lock and 15 s
 for the statement are a start. A command that a lock timeout ended is run again, up to its `retries`, so with the default 3 its caller can wait about four times
 `lock_timeout`, and longer when one append waits for several locks. After that, and at once for a statement timeout, the command API answers `503` with
-`Retry-After`: nothing was applied. A view, an automation or a deadline that meets either tries again for as long as it takes, and is not marked `FAILED` for it.
+`Retry-After`: nothing was applied. A view, an automation or a deadline that meets either tries again for as long as it takes, and is not marked `FAILED` for it: watch the lag.
+
+The handlers have limits of their own, on by default: 30 s for a view's batch (`batchTimeoutMs`), an automation's event (`eventTimeoutMs`), a deadline (`fireTimeoutMs`) and a
+publish (`publishTimeoutMs`). Those count as failures, so size `batchSize` for a batch to end well within 30 s
+([how long the work may take](../../reference/configuration.md#how-long-the-work-may-take)).
 
 ## 9. Reads
 

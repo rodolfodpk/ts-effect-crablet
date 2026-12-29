@@ -16,8 +16,10 @@ answer `503` with reason `view_failed`.
 **Check:**
 1. The processor's last error: `GET /admin/processors` shows it, and so does `crablet_view_progress.last_error` (or the automation or outbox table).
 2. If the error is an `EventDecodingError`, go to [stored events cannot be read](#stored-events-cannot-be-read).
-3. Otherwise it is the handler or what it calls: a bug, a missing table or column, an external system that is down (for an outbox publisher). An outbox
-   error that says `took longer than ... ms` is the publish timeout (`publishTimeoutMs`, default 30 s): the destination is slow or hanging.
+3. Otherwise it is the handler or what it calls: a bug, a missing table or column, an external system that is down (for an outbox publisher). An error that
+   says `took longer than ... ms` is the module's own limit, 30 s by default ([how long the work may take](../../reference/configuration.md#how-long-the-work-may-take)):
+   a view's batch (`batchTimeoutMs`: lower `batchSize`, or make the projector cheaper), an automation's event (`eventTimeoutMs`: its `decide` or its command is slow or
+   hanging), or a publish (`publishTimeoutMs`: the destination is). A lock or statement timeout of the server is never the cause: it does not count.
 4. An automation whose error is `IdempotencyMismatch`: its `idempotentBy` matches another trigger's different request, so the key is too broad
    ([ADR-0034](../../adr/0034-a-repeat-must-be-the-same-request.md)). Fix the key in the code; the trigger has not been handled.
 5. **The deadlines processor:** its last error is in `crablet_deadline_progress.last_error`. The causes are those of [a deadline's fault](../build/set-a-deadline.md):
@@ -76,8 +78,10 @@ the alert waits until its last report is older than 120 seconds.
 **Check:**
 1. A long-running or idle-in-transaction session in `pg_stat_activity`. No event is delivered while an older transaction is open ([failure modes](failure-modes.md#a-long-transaction-stays-open)).
 2. Handler failures (the next alert): a processor retrying a failing batch does not advance.
-3. The handler's duration (`crablet.view.project.duration` and its peers) against the rate of new events: a handler slower than the writers falls behind for good.
-4. **For the deadlines processor,** behind means deadlines that are due and not fired: its lag gauges count them, read from `crablet_deadlines`, and its management
+3. A `LockTimeoutError` or `StatementTimeoutError` in the process's log: such a batch is tried again for ever and is never marked `FAILED`, so this alert is the only sign. Find
+   who holds the lock, or make the statement cheaper; for a view, a smaller `batchSize` may do.
+4. The handler's duration (`crablet.view.project.duration` and its peers) against the rate of new events: a handler slower than the writers falls behind for good.
+5. **For the deadlines processor,** behind means deadlines that are due and not fired: its lag gauges count them, read from `crablet_deadlines`, and its management
    service reports them as the backlog (`pendingEvents`, `oldestPendingSeconds`). A command that is slow to run, or that keeps failing, holds the ones after it.
 
 **Do:** end the long transaction; fix a failing handler; for a slow one, make the projector cheaper or raise `batchSize`. If the consumer may

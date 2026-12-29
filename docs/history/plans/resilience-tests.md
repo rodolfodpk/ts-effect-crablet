@@ -2,6 +2,8 @@
 
 **Status:** approved by the maintainer (2026-12-23), with idempotency added at their request. Step 2 is done: the tools exist, each with its own tests. Groups S,
 L, I, P, C, H, D and K are written: all 89 scenarios. One gap was found while the checker was tried ([below](#found-while-building-the-tools)).
+**Finished:** ADR-0060 was accepted on 2026-12-25 and all of it was merged on 2026-12-28. Below, "today" is the code before ADR-0060, and "the prototype" is what became its
+implementation.
 
 [ADR-0060](../../adr/0060-every-wait-on-the-database-has-a-limit.md) (accepted 2026-12-25) puts a limit on every wait on the database. The maintainer decided
 that it would not go on without exhaustive tests. This page says what "exhaustive" means here: a closed list of 89 scenarios, what each must show, and what is left out and why.
@@ -121,7 +123,7 @@ Where the connection goes silent decides the rest:
 So a limit on the handler, alone, covers 15 of the 30. **What the proxy does not show:** it acknowledges every packet, so the operating system never gives the
 connection up. In a real partition it does, for a connection with data on the way, after minutes (about 15 with Linux's default settings).
 
-The tests on this branch ask for what the guarantees say: 28 of the 30 fail without the prototype of ADR-0060, and all pass with it (below).
+The tests ask for what the guarantees say: 28 of the 30 fail without the prototype of ADR-0060, and all pass with it (below).
 
 ### L. The database answers late (12)
 
@@ -145,7 +147,7 @@ All twelve are written (2026-12-24): L01 to L03 in `wait-limits.test.ts` (comman
 - **A full pool never stops one,** because the engine's own reads find no connection first, and those are not counted.
 - **Slow and within the limits is not a failure:** a control for each module.
 
-The table and the list say what the code does without the prototype. The tests on this branch hold it to the prototype's answer: nothing is counted.
+The table and the list say what the code does without the prototype. The tests hold it to the prototype's answer: nothing is counted.
 
 ### The prototype (2026-12-24)
 
@@ -392,7 +394,7 @@ of 60 twice at once, with 119 in the wallet. One was done, and left 59. The othe
 ## How a test is written
 
 - **One scenario, two expectations.** The scenario returns what happened (recovered, after how long, errors counted, repeats, how `stop` went). One table
-  says what the code does today and another what it should do. The prototype of ADR-0060 runs the same scenarios against the second.
+  says what the code does today and another what it should do. Since ADR-0060 is built, the tests run against the second.
 - **A gap is asserted, not skipped.** A test of a known gap asserts that the processor is stuck, so it fails on the day someone closes it. Node's `todo`
   is not used: its result is green whether the test passes, fails or hangs.
 - **"Stuck" means** no recovery while watched for at least twice the longest limit involved. It does not prove "for ever".
@@ -444,8 +446,8 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
 2. The tools, each with its own tests. **Done.**
 3. The scenarios against the code as it is. **Done, all 89.**
 4. A prototype of the limits, on a branch of its own, against the same scenarios. **Done for groups S, L, P, C, H, D and K.**
-5. The repetitions.
-6. A report. The maintainer then accepts, changes or drops ADR-0060.
+5. The repetitions. **Done:** the runs of each group are given with its results.
+6. A report. The maintainer then accepts, changes or drops ADR-0060. **Accepted, 2026-12-25.**
 
 ## Decisions for the maintainer
 
@@ -453,4 +455,5 @@ one batch, a crash between a view's write and its cursor, a trigger delivered tw
    no limit by default; with the prototype the caller's own `Effect.timeout` returns.
 2. Whether a lock or statement timeout counts toward `maxErrors`. ADR-0060 (decision 3) counts the handler's own timeout, and says that a database that is slow
    for long can stop a processor. L04, L05, L07, L08, L10 and L11 show that it also happens today, as soon as an operator sets the server's limits.
-3. How to close the gap of C03 and C04. **Decided (2026-12-24):** a socket that ends itself when the server does not answer. Its default, 60 s, is to be confirmed.
+   **Decided:** the handler's own timeout counts, the server's do not.
+3. How to close the gap of C03 and C04. **Decided (2026-12-24):** a socket that ends itself when the server does not answer. Its default, 60 s, was confirmed on 2026-12-25.
