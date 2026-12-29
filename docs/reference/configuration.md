@@ -29,9 +29,9 @@ Processor settings (polling, backoff, `maxErrors`, the leader retry) are in [Vie
 
 ## Polling settings
 
-How a processor polls, backs off and gives up, in `PollingConfig` (`Crablet.PollingConfig`, with `Crablet.defaultPollingConfig`). The views, automations and outbox modules each take a
-`PollingSettings` as `config`, or none: what is left out, or given as `undefined`, takes the default below ([ADR-0030](../adr/0030-one-polling-config.md)). The deadlines module takes
-a `DeadlinesConfig`: the same, plus `fireTimeoutMs`, how long one deadline's command may take (30 s by default).
+How a processor polls, backs off and gives up, in `PollingConfig` (`Crablet.PollingConfig`, with `Crablet.defaultPollingConfig`). The views, automations, outbox and deadlines modules each take
+these as `config`, or none: what is left out, or given as `undefined`, takes the default below ([ADR-0030](../adr/0030-one-polling-config.md)). Each adds one limit of its own,
+on how long its work may take ([below](#how-long-the-work-may-take)).
 
 ```ts
 Views.module({ views });                                                        // all defaults
@@ -48,27 +48,39 @@ Crablet.processors(modules, { polling: { pollingIntervalMs: 200 } });          /
 | `backoffThreshold` | `3` | Empty polls before the wait starts to grow. |
 | `backoffMultiplier` | `2` | How much the wait grows each time. |
 | `backoffMaxSeconds` | `10` | The longest an idle processor waits between polls. A wake-up ends the wait. This bounds the delay if a wake-up is lost ([ADR-0021](../adr/0021-wakeups-after-commit-and-coalesced.md)). |
-| `maxErrors` | `10` | Errors in a row before the processor is marked `FAILED` and stops. |
+| `databaseTimeoutMs` | `15000` | How long one of the engine's own statements may take: a processor's status, its cursor, the fetch of its events, the record of an error. Past it the poll fails and the next one tries again. It does not count toward `maxErrors` ([ADR-0060](../adr/0060-every-wait-on-the-database-has-a-limit.md)). |
+| `maxErrors` | `10` | Failures of the handler in a row before the processor is marked `FAILED` and stops. What the server ended by its `lock_timeout` or `statement_timeout` does not count ([what counts](#what-counts-toward-maxerrors)). |
 | `leaderElectionRetryIntervalMs` | `5000` | How often a follower tries to take the module's lock. Bounds the takeover after a crash. |
 
-The outbox module's `OutboxConfig` adds one setting of its own:
+### How long the work may take
 
-| Setting | Default | What it does |
-|---|---|---|
-| `publishTimeoutMs` | `30000` | How long one call to a publisher's `publishBatch` may take before it counts as a failure (and toward `maxErrors`). Without it a destination that hangs would hold its topic back for good. A timed-out publish may have reached the destination, so the events are published again ([ADR-0036](../adr/0036-outbox-delivery-event-id-timeout-and-partial-progress.md)). |
+| Setting | Module | Default | What it does |
+|---|---|---|---|
+| `batchTimeoutMs` | views (`ViewsConfig`) | `30000` | How long a projector may take over one batch. Past it the batch is rolled back, counts as a failure, and is tried again. A batch that always takes longer ends as `FAILED`: lower `batchSize`, or raise this. With its transaction, a batch is waited for at most `batchTimeoutMs + databaseTimeoutMs`. |
+| `eventTimeoutMs` | automations (`AutomationsConfig`) | `30000` | How long an automation may take over one event: its `decide` and the commands it decided, their retries included. Past it the event counts as a failure and its batch is delivered again. A command that had committed is answered by its `idempotentBy`, or by the check on the trigger ([ADR-0035](../adr/0035-the-same-trigger-cannot-append-the-same-request-twice.md)). |
+| `publishTimeoutMs` | outbox (`OutboxConfig`) | `30000` | How long one call to a publisher's `publishBatch` may take before it counts as a failure (and toward `maxErrors`). Without it a destination that hangs would hold its topic back for good. A timed-out publish may have reached the destination, so the events are published again ([ADR-0036](../adr/0036-outbox-delivery-event-id-timeout-and-partial-progress.md)). |
+| `fireTimeoutMs` | deadlines (`DeadlinesConfig`) | `30000` | How long one deadline's command may take, its retries included, before the firing counts as a failure (and toward `maxErrors`). Without it a command that hangs would hold back the deadlines after it for good. A timed-out command may have committed, so the deadline fires again, and its command's `idempotentBy` answers the repeat. |
+
+```ts
+Views.module({ views, config: { batchSize: 20, batchTimeoutMs: 60_000 } });
+Automations.module({ automations, config: { eventTimeoutMs: 60_000 } });
+```
 
 The deadlines module's `DeadlinesConfig` (`@crablet/deadlines`) takes the same settings except the four backoff ones: it does not back off,
 because no wake-up ends a wait (a new event makes nothing due; time does). Its interval defaults to **5000** instead: it is how late a deadline can fire
 after it is due, and deadlines are business time; an idle poll is one index lookup, on the leader only. Its batch is fired one deadline at a time, so a
-backlog (many deadlines due at the same instant) drains at about `batchSize` per interval ([ADR-0043](../adr/0043-a-deadline-is-an-event-in-the-log.md)). It adds one setting of its own:
+backlog (many deadlines due at the same instant) drains at about `batchSize` per interval ([ADR-0043](../adr/0043-a-deadline-is-an-event-in-the-log.md)).
 
-| Setting | Default | What it does |
-|---|---|---|
-| `fireTimeoutMs` | `30000` | How long one deadline's command may take, its retries included, before the firing counts as a failure (and toward `maxErrors`). Without it a command that hangs would hold back the deadlines after it for good. A timed-out command may have committed, so the deadline fires again, and its command's `idempotentBy` answers the repeat. |
-
-A single view, automation or topic publisher can override `pollingIntervalMs`, `batchSize` and the four backoff settings of its own; `maxErrors` and the leader retry
+A single view, automation or topic publisher can override `pollingIntervalMs`, `batchSize` and the four backoff settings of its own; `maxErrors`, the limits above and the leader retry
 belong to the module (the leader retry is not part of a processor's config at all: there is one leader lock per module). A module's processors can be stopped at run time by pausing them ([runbooks](../guides/operate/runbooks.md)), and a process starts only some
 modules by role.
+
+### What counts toward `maxErrors`
+
+A failure of the handler counts, its own timeout above included. A lock or statement timeout of the server does not: it says that the database is late, not that the
+handler is wrong. The processor tries again for as long as it takes, so **a statement that is always too slow for `statement_timeout` never marks it `FAILED`**; only the
+lag shows it. The engine knows such a timeout by its `SqlError`: a handler that wraps it in an error of its own is counted. On a database with no `lock_timeout` and no
+`statement_timeout`, a slow statement reaches the handler's limit instead, and that counts.
 
 ## `Crablet.config(prefix, options)`: the settings from the environment
 

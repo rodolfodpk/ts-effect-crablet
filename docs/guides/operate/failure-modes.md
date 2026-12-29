@@ -4,8 +4,8 @@
 
 [← All guides](../../README.md#operate-tasks-while-running-it)
 
-What happens when something breaks, what you see, and what you do. Each row was observed in the [kind lab](run-the-kind-lab.md) or in the
-[reliability report](../../history/plans/reliability-and-scale-diagnostic.md); the numbers are from a laptop, so take them as an order of magnitude.
+What happens when something breaks, what you see, and what you do. Each row was observed in the [kind lab](run-the-kind-lab.md), in the
+[reliability report](../../history/plans/reliability-and-scale-diagnostic.md) or in the [resilience tests](../../history/plans/resilience-tests.md); the numbers are from a laptop, so take them as an order of magnitude.
 
 ## A leader stops or dies
 
@@ -82,6 +82,16 @@ ways on each run. Use a pre-deploy migration job; Flyway with its history lock p
 
 A projector, automation or publisher that fails is retried. After `maxErrors` failures in a row (10 by default) its processor is marked `FAILED` and
 stops; the others carry on. Reads over a `FAILED` view answer `503` at once. See the [runbook](runbooks.md#a-processor-has-failed).
+
+One that hangs, or is too slow, fails too: a view's batch and an automation's event have 30 s each by default
+([how long the work may take](../../reference/configuration.md#how-long-the-work-may-take)).
+
+## The database is late
+
+A lock held for too long, or a slow statement, that the server's `lock_timeout` or `statement_timeout` ends is not the handler's failure. The processor tries again until it
+passes, and is not marked `FAILED`: only its lag shows it ([a consumer is behind](runbooks.md#a-consumer-is-behind)). A command is run again after a lock timeout, within its
+`retries`; after that, and at once for a statement timeout, the command API answers `503` with `Retry-After`, and nothing was applied
+([configure it](configure.md#8-a-database-that-is-late)).
 
 ## A stored event cannot be read
 

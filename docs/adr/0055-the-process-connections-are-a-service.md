@@ -17,8 +17,8 @@ connection per client. Both were kept in module-level `WeakMap`s keyed by the cl
   was a rule in comments (ADR-0054 made it a layer order for the modules, not for these connections);
 - a test or a second runtime in one process could not have its own, nor see them.
 
-A third `WeakMap`, `checked` in `ServerSettings.ts`, only remembers that the `idle_in_transaction_session_timeout` warning was given for a client: it
-holds no resource.
+A third `WeakMap`, `checked` in `ServerSettings.ts`, only remembers that a client's `idle_in_transaction_session_timeout` was read and is good (until
+[ADR-0060](0060-every-wait-on-the-database-has-a-limit.md): that the warning about it was given): it holds no resource.
 
 ## Decision
 
