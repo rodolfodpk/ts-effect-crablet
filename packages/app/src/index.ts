@@ -16,5 +16,5 @@ export { defaultPollingConfig, type PollingConfig, type PollingSettings } from "
 export { wakeups as wakeupsConfig } from "@crablet/eventstore/Config";
 // What `Crablet.processors(..., { leader })` takes: the lock sessions' timings. The mechanism is the event store's (ADR-0046, ADR-0055), and plumbing there.
 export type { LeaderOptions } from "@crablet/eventstore/Leader";
-// What `Crablet.layer` fails with when the database runs without `idle_in_transaction_session_timeout` (ADR-0060).
-export { IdleInTransactionTimeoutOff } from "@crablet/eventstore/ServerSettings";
+// What `Crablet.layer` fails with when the database runs without `idle_in_transaction_session_timeout`, or with more than 5 minutes (ADR-0060).
+export { IdleInTransactionTimeoutOff, IdleInTransactionTimeoutTooLong } from "@crablet/eventstore/ServerSettings";

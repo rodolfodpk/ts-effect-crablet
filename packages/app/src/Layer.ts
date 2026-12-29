@@ -7,7 +7,7 @@ import { sessionClientsLayer } from "@crablet/eventstore/SessionClients";
 import { CommandAuditStore, CommandAuditStoreLive } from "@crablet/commands/CommandAuditStore";
 import { ProcessConnections, ProcessConnectionsLive } from "@crablet/eventstore/ProcessConnections";
 import { answersWithin, defaultAnswerTimeoutMs } from "@crablet/eventstore/AnsweringSocket";
-import { requireIdleInTransactionTimeout, type IdleInTransactionTimeoutOff } from "@crablet/eventstore/ServerSettings";
+import { requireIdleInTransactionTimeout, type IdleInTransactionTimeoutOff, type IdleInTransactionTimeoutTooLong } from "@crablet/eventstore/ServerSettings";
 import { closesInTime } from "@crablet/eventstore/WaitLimit";
 import { CommandExecutor, CommandExecutorLive } from "@crablet/commands";
 import { AuditConfigRef, type AuditConfig } from "@crablet/commands/CommandAudit";
@@ -71,9 +71,9 @@ const answering = (options: CrabletOptions) => {
 const named = (pg: PgConfig, identity: ProcessIdentity | null): PgConfig =>
   identity === null || pg.applicationName !== undefined ? pg : { ...pg, applicationName: applicationNameOf(identity) };
 
-// Fails with `IdleInTransactionTimeoutOff` when the database runs with `idle_in_transaction_session_timeout` off (ADR-0060). It is checked here and not only by
-// the modules because a process that runs commands alone can hold back everybody's delivery too.
-export const layer = (pg: PgConfig, options: CrabletOptions = {}): Layer.Layer<Services, SqlError | IdleInTransactionTimeoutOff> => {
+// Fails with `IdleInTransactionTimeoutOff` when the database runs with `idle_in_transaction_session_timeout` off, and with
+// `IdleInTransactionTimeoutTooLong` when it is more than 5 minutes (ADR-0060). It is checked here and not only by the modules because a process that runs commands alone can hold back everybody's delivery too.
+export const layer = (pg: PgConfig, options: CrabletOptions = {}): Layer.Layer<Services, SqlError | IdleInTransactionTimeoutOff | IdleInTransactionTimeoutTooLong> => {
   const identity = identityOf(options);
   const answers = answering(options);
   return Layer.provideMerge(

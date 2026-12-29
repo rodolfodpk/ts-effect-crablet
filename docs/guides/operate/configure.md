@@ -49,8 +49,8 @@ It must be longer than the leader's own loss detection (6 s with the defaults), 
 
 ## 6. A pod that vanishes in a transaction
 
-**Required: the application does not start without it.** Set **`idle_in_transaction_session_timeout`** on the server, 15 s to start from (in the RDS or
-Aurora parameter group, where it is 0, off, by default; or
+**Required: the application does not start without it, nor with more than 5 minutes.** Set **`idle_in_transaction_session_timeout`** on the server, 15 s to start from (in the RDS or
+Aurora parameter group, in milliseconds: `15000`; or
 `ALTER ROLE <app> SET idle_in_transaction_session_timeout = '15s'`). A pod cut off in the middle of a transaction (a command's, a view batch's) leaves
 its server session idle in transaction, and no view, automation or publisher gets past an open transaction: they all wait until the server ends that
 session, which without this setting is when its TCP keepalives give up (minutes with RDS's). The leader's own session ends itself (section 5); this
@@ -59,6 +59,10 @@ your own that does would be ended too. Set it on the server, not in the connecti
 parameters it does not know ([failure modes](failure-modes.md#a-pod-vanishes-in-the-middle-of-a-transaction)). The
 framework does not set it, but it reads it: when it is 0, `Crablet.layer` fails with `IdleInTransactionTimeoutOff`, in a process that only runs commands
 too, and the error says how to set it. `ALTER ROLE` applies to new sessions, so behind a pooler its server connections must be opened again.
+
+Do not count on the default. Postgres's is 0, off. [AWS documents](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Reference.ParameterGroups.html)
+24 hours (`86400000`) for Aurora PostgreSQL, which is as good as off: `Crablet.layer` then fails with `IdleInTransactionTimeoutTooLong`. To see what the application
+gets, connect as its role and run `SHOW idle_in_transaction_session_timeout`. Not tested on AWS.
 
 ## 7. A connection that goes silent
 

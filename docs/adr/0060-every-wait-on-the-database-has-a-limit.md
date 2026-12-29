@@ -60,6 +60,9 @@ Each row was repeated ten times with the prototype. The row of Postgres was repe
      its transactions hold back everybody's delivery. A module on a client built another way does not lead, and logs why. The error says how to set it. Only a
      value that was read and is 0 refuses: a database that does not answer stays a `SqlError`. There is no version 1 yet, so no released
      application is broken by it.
+   - **It refuses more than 5 minutes too**, with `IdleInTransactionTimeoutTooLong` (approved 2026-12-28). AWS documents 24 hours as the default of Aurora
+     PostgreSQL, so an application there started with a setting that was on and protected nothing. The limit is a choice, not a measurement: 20 times
+     the recommended 15 s, for an operator's own reasons.
    - Recommended on the application's role: `lock_timeout` and `statement_timeout`, and `acquireTimeout` on the pool. `lock_timeout` stays above
      `deadlock_timeout` (1 s by default), so a deadlock is still reported as one. Migrations run under another role.
    - The framework does not set the server settings, for the reason it does not set them today: a pooler may refuse startup parameters it does not know.
@@ -151,6 +154,7 @@ as unknown.
 | Postgres restarts, crashes, or is away for 60 s | Done (D01 to D06) |
 | Random histories from many clients, checked against the consistency rules, faults included | Done (K01 to K16). One `500` before any fault, in one run, is not explained; it did not come back in 70 runs |
 | An application does not start with the required setting off, and starts once it is set | Done |
+| Nor with more than 5 minutes, in whatever unit it was set | Done, on a local Postgres; not tested on AWS |
 | A lock timeout is retried and succeeds; with the retries used up the error is still a `LockTimeoutError` | Done. The time left is checked too: without that rule, the same tests see the automation and the deadlines processor stop |
 | HTTP: 503 with `Retry-After` for the two timeouts, 409 for a conflict, 500 for a full pool | Done, also through the derived client; with nothing applied after a 503 |
 
@@ -158,6 +162,7 @@ as unknown.
 
 - **Only warning when `idle_in_transaction_session_timeout` is off**, as today. It breaks nobody, but a warning is easy to miss, and without the setting the
   limits here do not hold.
+- **Refusing only 0**, as first built. A default of 24 hours passes, and a vanished pod's transaction then lasts until TCP gives the connection up.
 - **One `batchTimeoutMs` in `PollingConfig`.** One setting for every module, but the outbox and the deadlines already have theirs, and for an automation the
   unit that can be repeated is an event.
 - **Only a limit on the handler**, as this record first proposed. It covers the plain statements, 15 of the 30 places, and none of the uninterruptible ones.
